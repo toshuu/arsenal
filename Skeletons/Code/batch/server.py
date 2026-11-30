@@ -2,14 +2,14 @@
 @stageset version: 2
 @stageset kind: IMPLEMENTATION
 @stageset target: Code/batch/server.py
-@stageset source_idea: IDEA-0005
+@stageset source_idea: IDEA-0012
 @stageset status: DONE
 @stageset priority: P0
-@stageset spec_revision: 12
-@stageset implemented_revision: 12
-@stageset planned_in: .stageset/sessions/coding-latency-onset-fix.md
-@stageset last_updated_in: .stageset/sessions/coding-latency-onset-fix.md
-@stageset implemented_in: .stageset/sessions/coding-latency-onset-fix.md
+@stageset spec_revision: 16
+@stageset implemented_revision: 16
+@stageset planned_in: .stageset/sessions/coding-serving-defaults.md
+@stageset last_updated_in: .stageset/sessions/coding-serving-defaults.md
+@stageset implemented_in: .stageset/sessions/coding-serving-defaults.md
 @stageset blocker_ref: -
 @stageset resolution_of: -
 -->
@@ -23,7 +23,24 @@ Report health and metrics.
 
 ## Contract
 
-- `POST /tts` takes `{text, max_frames?, voice_profile?}` and returns `audio/wav`.
+- `POST /tts` takes `{text, max_frames?, voice_profile?, voice?, lang?, accent?}` and returns `audio/wav`.
+- `voice_profile` selects a conditioned profile. `voice` selects a registered reference WAV.
+- `ARSENAL_VOICE_REFS` maps reference ids to WAV paths. A default id is always registered.
+- When both voice fields are present, `voice_profile` wins.
+- Reference ids use the internal `ref:` prefix. They use the normal voice path.
+- An unknown voice id returns 400. `/metrics` lists both id sets.
+- `accent` accepts `none`, `indian-accent`, and `indian-accent-hybrid`. Default is `ARSENAL_ACCENT` or `none`.
+- `indic-lite` runs on every request before text chunking. It is never optional.
+- An unknown `accent` returns 422 on HTTP and an error event on WebSocket.
+- `/metrics` reports `accent` and `indic_lite_always_on`.
+- `lang` is optional. When absent, the server detects the language from raw text before normalization.
+- When present, `lang` overrides detection on `/tts`, `/tts/stream`, `/tts/batch`, and `/ws/tts`.
+- `ARSENAL_TEXT_LANG` is the fallback for ties and text with no script signal.
+- The default stream mode is `sentence`. It uses 120 tokens per text chunk.
+- Reference voices use `ARSENAL_VOICE_SECONDS`, default 4.0 s.
+- Teacher forcing stays off. No base code path enables it.
+- `ARSENAL_MAX_TOKENS` overrides the token cap. Default is 120.
+- A WS session starts with no language. A `start` message may set `lang`.
 - `POST /tts/batch` takes `{texts, max_frames?, voice_profile?}` and returns a JSON list of base64 WAV items.
 - `POST /tts/stream` takes the same body as `/tts` and returns raw 16-bit PCM (`audio/L16`) as chunks arrive.
 - `/metrics` reports p50/p95/max for queue, first chunk, and total time.
@@ -112,6 +129,13 @@ Report health and metrics.
 - Pass condition: client p95 <= 350 ms, 0 errors, RTF < 1.0. Use the saved JSON.
 - Fail condition: client p95 above 350 ms, any error, or RTF at or above 1.0.
 
+### CHECK-SERVER-14 - Call WebSocket checks do not regress
+
+- Command: `python Code/probes/check_call_ws.py`
+- Predicted output: `{"ok": true}`
+- Pass condition: the result is true.
+- Fail condition: any other result.
+
 ### CHECK-SERVER-11 - 224-client single-profile gate
 
 - Command: `ARSENAL_LOAD_LIMITS=256 ARSENAL_LOAD_SINGLE_PROFILE=v1 ARSENAL_MAX_BATCH=224 ARSENAL_MAX_ROWS=224 ARSENAL_BATCH_TARGET=224 ARSENAL_BATCH_WINDOW_MS=700 ARSENAL_LOAD_BURSTS=2 ARSENAL_LOAD_PER_BURST=224 ARSENAL_POCKET_TTS=/kaggle/working/pocket-tts python Code/probes/probe_http_load.py`
@@ -139,6 +163,27 @@ Report health and metrics.
 - Predicted output: `{"ok": true}`
 - Pass condition: exit code 0 and mode resolution, mode settings, and raw-frame flag are correct.
 - Fail condition: unknown mode accepted, wrong settings, or compression enabled for a quality mode.
+
+### CHECK-SERVER-15 - Production accent path
+
+- Command: `python Code/probes/check_server_accent.py`
+- Predicted output: `{"ok": true}`
+- Pass condition: `indic-lite` is always on and each accent works on `/tts`, `/tts/stream`, `/tts/batch`, and `/ws/tts`. An unknown accent is rejected.
+- Fail condition: any other result.
+
+### CHECK-SERVER-17 - Serving defaults
+
+- Command: `python Code/probes/check_server_modes.py`
+- Predicted output: `{"ok": true}`
+- Pass condition: default mode is `sentence`, sentence max tokens is 120, and latency max tokens stays 50.
+- Fail condition: any other result.
+
+### CHECK-SERVER-16 - Voice reference and profile selection
+
+- Command: `python Code/probes/check_voice_options.py`
+- Predicted output: `{"ok": true}`
+- Pass condition: profile and reference ids select the expected path on HTTP and WebSocket. The profile wins when both are sent. Unknown ids are rejected.
+- Fail condition: any other result.
 
 ### CHECK-SERVER-13 - latency first frame not held by compressor
 

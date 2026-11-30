@@ -6,7 +6,8 @@ Use one voice in two ways:
 1. **Normal path (default):** give a voice WAV. Encodes voice once at init; normal per-burst conditioning. Default `voice_seconds=4.0`.
 2. **Conditioned profile (opt-in, faster TTFA):** save voice-conditioned KV state once and reuse it. Each burst restores state and conditions text only (no per-burst voice prompt). Use when first-chunk text token lengths match in the batch (uniform with `max_first_tokens`).
 
-Both modes available. No profile = normal path.
+Both modes available. No profile = normal path. The HTTP and WS APIs also accept
+`voice` to select a registered reference WAV. `voice_profile` wins when both are set.
 
 ## Normal path (4.0 s default)
 

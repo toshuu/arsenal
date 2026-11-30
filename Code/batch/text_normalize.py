@@ -7,6 +7,7 @@ request path and returns spoken text for the TTS engine.
 from __future__ import annotations
 
 import json
+import os
 import re
 import unicodedata
 from decimal import Decimal, InvalidOperation
@@ -23,7 +24,8 @@ except ImportError:
 
 SUPPORTED_LANGS = ("en", "hi", "mr", "ta", "te", "kn", "ml")
 
-_TABLE_PATH = Path(__file__).with_name("normalize_tables.json")
+_DEFAULT_TABLE_PATH = Path(__file__).with_name("normalize_tables.json")
+_TABLE_PATH = Path(os.getenv("ARSENAL_NORMALIZE_TABLES", str(_DEFAULT_TABLE_PATH)))
 
 _MULTIPLIERS: dict[str, int] = {
     "k": 1_000,
@@ -68,6 +70,63 @@ _SCRIPT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 _LATIN = re.compile(r"[A-Za-z]")
+_WORD_TOKEN = re.compile(r"[^\s\d]+", re.UNICODE)
+
+
+def _script_for_char(ch: str, default: str) -> str | None:
+    code = ord(ch)
+    if 0x0900 <= code <= 0x097F:
+        return default if default in ("hi", "mr") else "hi"
+    if 0x0B80 <= code <= 0x0BFF:
+        return "ta"
+    if 0x0C00 <= code <= 0x0C7F:
+        return "te"
+    if 0x0C80 <= code <= 0x0CFF:
+        return "kn"
+    if 0x0D00 <= code <= 0x0D7F:
+        return "ml"
+    if ch.isascii() and ch.isalpha():
+        return "en"
+    return None
+
+
+def _script_vote(token: str, default: str) -> str | None:
+    counts: dict[str, int] = {}
+    for ch in token:
+        code = _script_for_char(ch, default)
+        if code:
+            counts[code] = counts.get(code, 0) + 1
+    if not counts:
+        return None
+    top = max(counts.values())
+    winners = [code for code, count in counts.items() if count == top]
+    return winners[0] if len(winners) == 1 else None
+
+
+def detect_lang(text: str, default: str = "en") -> str:
+    """Pick the majority language from raw text."""
+    if default not in SUPPORTED_LANGS:
+        default = "en"
+    scores: dict[str, int] = {}
+    for token in _WORD_TOKEN.findall(text):
+        code = _script_vote(token, default)
+        if code:
+            scores[code] = scores.get(code, 0) + 1
+    if not scores:
+        return default
+    top = max(scores.values())
+    winners = [code for code, count in scores.items() if count == top]
+    if len(winners) != 1:
+        return default
+    return winners[0]
+
+
+def resolve_lang(text: str, lang: str | None = None, default: str = "en") -> str:
+    """Use an explicit language, or detect it from raw text."""
+    if lang:
+        return lang if lang in SUPPORTED_LANGS else "en"
+    return detect_lang(text, default)
+
 
 _CURRENCY_NUM = r"(?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d+)?"
 _MULT_WORD = r"lakhs?|lacs?|crores?|million|mn|billion|bn|लाख|करोड़|हज़ार|हजार|कोटी"
@@ -156,9 +215,20 @@ _VOWELS = set("aeiou")
 
 
 @lru_cache(maxsize=1)
-def _tables() -> dict[str, Any]:
-    with _TABLE_PATH.open("r", encoding="utf-8") as handle:
+def _load_tables(path: str) -> dict[str, Any]:
+    with Path(path).open("r", encoding="utf-8") as handle:
         return json.load(handle)
+
+
+def _tables() -> dict[str, Any]:
+    path = Path(os.getenv("ARSENAL_NORMALIZE_TABLES", str(_DEFAULT_TABLE_PATH)))
+    if not path.exists():
+        path = _DEFAULT_TABLE_PATH
+    return _load_tables(str(path))
+
+
+def reload_tables() -> None:
+    _load_tables.cache_clear()
 
 
 def _lang_cfg(lang: str) -> dict[str, Any]:

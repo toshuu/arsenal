@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import copy
+import hmac
 import inspect
 import io
 import itertools
@@ -17,6 +18,7 @@ import time
 import wave
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Callable
 
 import numpy as np
@@ -25,9 +27,18 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from batch.call_chunker import CALL_MODE, ChunkCache, estimate_first_max_frames, first_chunk_words, split_by_frame_budget, split_call_text
-from batch.text_normalize import normalize as normalize_text
+from batch import text_normalize as text_normalize_module
+from batch.text_normalize import normalize as normalize_text, resolve_lang
+from batch.transliteration import normalize as translit_module
+from batch.transliteration.normalize import (
+    ACCENTS,
+    DEFAULT_ACCENT,
+    prewarm as prewarm_transliteration,
+    transliterate_spoken,
+)
 from batch.audio_join import join_chunks, smooth_chunk
 from batch.pause_compress import StreamPauseCompressor, compress_long_pauses
+from batch.voice_registry import enforce_limit, load_registry, max_entries, registry_path
 from batch.job_classes import (
     PRIORITY,
     Config,
@@ -43,16 +54,20 @@ class QueueFull(Exception):
     pass
 
 
-_CHUNK_POOL = ThreadPoolExecutor(
-    max_workers=max(1, int(os.getenv("ARSENAL_CHUNK_THREADS", "64")))
+BUILD_VERSION = os.getenv("ARSENAL_BUILD_VERSION", "dev")
+
+
+_CHUNK_THREADS = max(
+    4, min(64, int(os.getenv("ARSENAL_CHUNK_THREADS", "64")))
 )
+_CHUNK_POOL = ThreadPoolExecutor(max_workers=_CHUNK_THREADS)
 
 CALL_STREAM_MODES = ("sentence", "utterance", "latency")
 CALL_STREAM_SETTINGS = {
     "sentence": {
         "max_first_tokens": None,
         "max_allowed_frames": 224,
-        "max_tokens": 50,
+        "max_tokens": 120,
     },
     "utterance": {
         "max_first_tokens": None,
@@ -113,6 +128,19 @@ class Settings:
     max_chars: int = 4000
     sample_rate: int = 24000
 
+    @classmethod
+    def from_env(cls) -> "Settings":
+        return cls(
+            max_batch=int(os.getenv("ARSENAL_MAX_BATCH", "224")),
+            max_queue=int(os.getenv("ARSENAL_MAX_QUEUE", "256")),
+            max_rows=int(os.getenv("ARSENAL_MAX_ROWS", "224")),
+            max_frames=int(os.getenv("ARSENAL_MAX_FRAMES", "192")),
+            timeout_s=float(os.getenv("ARSENAL_TIMEOUT_S", "30")),
+            max_texts=int(os.getenv("ARSENAL_MAX_TEXTS", "32")),
+            max_chars=int(os.getenv("ARSENAL_MAX_CHARS", "4000")),
+            sample_rate=int(os.getenv("ARSENAL_SAMPLE_RATE", "24000")),
+        )
+
 
 class Metrics:
     def __init__(self) -> None:
@@ -133,6 +161,9 @@ class Metrics:
         self.batch_spread_ms: list[float] = []
         self.batch_wait_ms: list[float] = []
         self.batch_wall_ms: list[float] = []
+        self.stage_ms: dict[str, list[float]] = {
+            name: [] for name in ("prep", "cond", "first", "total")
+        }
         self.arrival_ms: list[float] = []
         self.bursts: dict[str, list[float]] = {}
         self.burst_t0: dict[str, float] = {}
@@ -163,6 +194,11 @@ class Metrics:
         self.ws_pcm_ms: list[float] = []
         self.ws_send_ms: list[float] = []
         self.ws_after_emit_ms: list[float] = []
+        self.ws_prep_norm_ms: list[float] = []
+        self.ws_prep_stream_ms: list[float] = []
+        self.ws_prep_est_ms: list[float] = []
+        self.ws_prep_chunk_ms: list[float] = []
+        self.ws_prep_submit_ms: list[float] = []
 
     def add(self, name: str, value: int = 1) -> None:
         with self.lock:
@@ -211,7 +247,27 @@ class Metrics:
             self.batch_size = []
             self.batch_spread_ms = []
             self.batch_wait_ms = []
+            self.batch_wall_ms = []
+            self.stage_ms = {name: [] for name in self.stage_ms}
             self.arrival_ms = []
+            self.ws_text_to_submit_ms = []
+            self.ws_text_to_first_byte_ms = []
+            self.ws_send_to_recv_ms = []
+            self.ws_job_wait_ms = []
+            self.ws_pcm_ms = []
+            self.ws_send_ms = []
+            self.ws_after_emit_ms = []
+            self.ws_prep_norm_ms = []
+            self.ws_prep_stream_ms = []
+            self.ws_prep_est_ms = []
+            self.ws_prep_chunk_ms = []
+            self.ws_prep_submit_ms = []
+            self.call_first_ms = []
+            self.call_first_wait_ms = []
+            self.call_wait_behind_normal_ms = []
+            self.class_first_ms = {cls.value: [] for cls in JobClass}
+            self.underruns = 0
+            self.batch_classes = []
             self.bursts = {}
             self.burst_t0 = {}
             self.handler_offset_ms = []
@@ -291,6 +347,27 @@ class Metrics:
         with self.lock:
             self.batch_wall_ms.append(wall_ms)
             del self.batch_wall_ms[:-1000]
+
+    def record_stages(self, t: dict[str, int]) -> None:
+        """Record the per-batch first-step split, in ms.
+
+        prep: text/prefix build. cond: conditioning pass. first: generation to
+        first frame. total: batch start to synth end.
+        """
+        pairs = (
+            ("prep", "synth_start", "prep_done"),
+            ("cond", "prep_done", "cond_done"),
+            ("first", "cond_done", "first_emit"),
+            ("total", "batch_start", "synth_end"),
+        )
+        with self.lock:
+            for name, start, end in pairs:
+                a, b = t.get(start), t.get(end)
+                if a is None or b is None or b < a:
+                    continue
+                values = self.stage_ms.setdefault(name, [])
+                values.append((b - a) / 1e6)
+                del values[:-1000]
 
     def record_chunk(self, value_ms: float) -> None:
         with self.lock:
@@ -372,6 +449,19 @@ class Metrics:
                 self.ws_send_to_recv_ms.append(send_to_recv)
                 del self.ws_send_to_recv_ms[:-2000]
 
+    def record_ws_prep(self, norm: float, stream: float, est: float, chunk: float, submit: float) -> None:
+        with self.lock:
+            for name, value in (
+                ("ws_prep_norm_ms", norm),
+                ("ws_prep_stream_ms", stream),
+                ("ws_prep_est_ms", est),
+                ("ws_prep_chunk_ms", chunk),
+                ("ws_prep_submit_ms", submit),
+            ):
+                values = getattr(self, name)
+                values.append(value)
+                del values[:-2000]
+
     def record_ws_phase(self, job_wait: float, pcm: float, send: float, after_emit: float | None) -> None:
         with self.lock:
             self.ws_job_wait_ms.append(job_wait)
@@ -407,6 +497,7 @@ class Metrics:
                 "batch_spread_ms": self._stats(self.batch_spread_ms),
                 "batch_wait_ms": self._stats(self.batch_wait_ms),
                 "batch_wall_ms": self._stats(self.batch_wall_ms),
+                "stage_ms": {name: self._stats(values) for name, values in self.stage_ms.items()},
                 "arrival_ms": self._stats(self.arrival_ms),
                 "burst_spread_ms": self._stats(
                     [max(v) - min(v) for v in self.bursts.values() if len(v) > 1]
@@ -436,6 +527,11 @@ class Metrics:
                 "ws_pcm_ms": self._stats(self.ws_pcm_ms),
                 "ws_send_ms": self._stats(self.ws_send_ms),
                 "ws_after_emit_ms": self._stats(self.ws_after_emit_ms),
+                "ws_prep_norm_ms": self._stats(self.ws_prep_norm_ms),
+                "ws_prep_stream_ms": self._stats(self.ws_prep_stream_ms),
+                "ws_prep_est_ms": self._stats(self.ws_prep_est_ms),
+                "ws_prep_chunk_ms": self._stats(self.ws_prep_chunk_ms),
+                "ws_prep_submit_ms": self._stats(self.ws_prep_submit_ms),
                 "active_call_sessions": self.active_calls,
                 "underruns": self.underruns,
                 "batch_classes": list(self.batch_classes[-20:]),
@@ -471,6 +567,7 @@ class BatchWorker:
         self.seq = itertools.count()
         self.active_call_sessions = 0
         self.last_enqueue = {cls: 0.0 for cls in JobClass}
+        self.stopping = False
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
@@ -505,6 +602,9 @@ class BatchWorker:
         stream_mode: str = "normal",
     ) -> Job:
         cls = job_class if isinstance(job_class, JobClass) else JobClass(job_class)
+        if self.stopping:
+            self.metrics.add("rejected")
+            raise QueueFull("worker is shutting down")
         if cls is not JobClass.NORMAL and max_frames is None:
             max_frames = self.cfg.classes[cls].max_frames
         job = Job(
@@ -532,9 +632,17 @@ class BatchWorker:
         self.metrics.add("accepted")
         return job
 
+    def stop(self, timeout_s: float = 5.0) -> None:
+        with self.cond:
+            self.stopping = True
+            self.cond.notify_all()
+        self.thread.join(timeout=max(0.0, timeout_s))
+
     def _run(self) -> None:
         while True:
             with self.cond:
+                if self.stopping and self.depth == 0:
+                    return
                 cls = select_class(self.queues, self.active_call_sessions)
                 if cls is None:
                     self.cond.wait(timeout=0.25)
@@ -585,6 +693,8 @@ class BatchWorker:
                 t_exec = time.monotonic()
                 self._execute(b)
                 self.metrics.record_batch_wall((time.monotonic() - t_exec) * 1000.0)
+                if b:
+                    self.metrics.record_stages(b[0].t)
             if cls is JobClass.NORMAL:
                 self.metrics.note_normal_end(time.monotonic())
 
@@ -670,10 +780,14 @@ class BatchWorker:
                 batch.append(job)
                 if start is None:
                     start = time.monotonic()
+                if len(batch) >= limit:
+                    break
             if not batch:
                 with self.cond:
                     self.cond.wait(timeout=0.25)
                 continue
+            if len(batch) >= limit:
+                break
             min_early = int(os.getenv("ARSENAL_CALL_FIRST_MIN_EARLY", "32"))
             if self.active_call_sessions > 0 and len(batch) >= max(self.active_call_sessions, min_early):
                 break
@@ -801,7 +915,28 @@ class BatchWorker:
             }
             if self.has_stream_mode_arg:
                 synth_kwargs["stream_mode"] = stream_mode
-            audio = self.engine.synthesize(**synth_kwargs)
+            prof = None
+            if os.getenv("ARSENAL_PROFILE") == "1" and not getattr(self, "_profiled", False):
+                from torch.profiler import ProfilerActivity, profile
+
+                self._profiled = True
+                prof = profile(
+                    activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA],
+                    record_shapes=False,
+                )
+                prof.__enter__()
+            try:
+                audio = self.engine.synthesize(**synth_kwargs)
+            finally:
+                if prof is not None:
+                    prof.__exit__(None, None, None)
+                    print(
+                        "PROFILE_TABLE\n"
+                        + prof.key_averages().table(
+                            sort_by="cuda_time_total", row_limit=30
+                        ),
+                        flush=True,
+                    )
             for j in jobs:
                 j.t["synth_end"] = time.perf_counter_ns()
             _stream_for = getattr(self.engine, "_stream_for", None)
@@ -956,6 +1091,8 @@ class TTSEngine:
         self.stream = None
         self.model = None
         self.profiles: dict[str, str] = {}
+        self.voice_refs: dict[str, str] = {}
+        self.voice_ref_streams: dict[str, Any] = {}
         self.profile_streams: dict[str, Any] = {}
         self.mode_streams: dict[tuple[str | None, str], Any] = {}
         self.fallback_streams: dict[Any, Any] = {}
@@ -964,6 +1101,13 @@ class TTSEngine:
         self.default_is_profile = False
         self.prewarm_ms = 0.0
         self.ready = False
+        self._voice_lock = threading.RLock()
+        self._env_profiles: dict[str, str] = {}
+        self._env_refs: dict[str, str] = {}
+        self.registry_path = registry_path()
+        self.registry_mtime = 0.0
+        self._last_registry_check = 0.0
+        self.max_voice_entries = max_entries()
 
     def load(self) -> None:
         import logging
@@ -996,8 +1140,35 @@ class TTSEngine:
             weights = Path("fp16_weights.pt")
             if weights.exists():
                 load_fp16_weights(model, weights)
+            if os.getenv("ARSENAL_FP8") == "1":
+                try:
+                    import torchao
+                    from torchao.quantization import quantize_
+
+                    try:
+                        from torchao.quantization import (
+                            float8_dynamic_activation_float8_weight as _cfg,
+                        )
+                    except ImportError:
+                        from torchao.quantization import (
+                            Float8DynamicActivationFloat8WeightConfig as _cfg,
+                        )
+                    quantize_(model.flow_lm, _cfg())
+                    print(
+                        f"FLOW_LM_FP8 ok torchao={torchao.__version__}", flush=True
+                    )
+                except Exception as exc:
+                    print(f"FLOW_LM_FP8 failed: {exc}", flush=True)
+            compile_mode = os.getenv("ARSENAL_COMPILE", "").strip()
+            if compile_mode:
+                torch._dynamo.config.suppress_errors = True
+                model.flow_lm = torch.compile(model.flow_lm, mode=compile_mode)
+                logging.disable(logging.NOTSET)
+                print(f"FLOW_LM_COMPILED mode={compile_mode}", flush=True)
+                logging.disable(logging.CRITICAL)
             kwargs: dict[str, Any] = {
                 "model": model,
+                "max_tokens": int(os.getenv("ARSENAL_MAX_TOKENS", "120")),
                 "max_first_tokens": int(os.getenv("ARSENAL_FIRST_TOKENS", "16")),
                 "max_allowed_frames": int(os.getenv("ARSENAL_MAX_FRAMES", "192")),
             }
@@ -1011,6 +1182,7 @@ class TTSEngine:
                 )
                 kwargs["voice"] = voice
                 kwargs["voice_seconds"] = float(os.getenv("ARSENAL_VOICE_SECONDS", "4.0"))
+                self.voice_refs["default"] = voice
             self.stream = BatchedStream(**kwargs)
             self.stream.stream(["Ready."], max_frames=1)
             self.model = model
@@ -1022,9 +1194,18 @@ class TTSEngine:
                     continue
                 name, path = part.split("=", 1)
                 if name.strip() and path.strip():
-                    self.profiles[name.strip()] = path.strip()
+                    self._env_profiles[name.strip()] = path.strip()
+            raw_refs = os.getenv("ARSENAL_VOICE_REFS", "")
+            for part in raw_refs.replace(",", ";").split(";"):
+                if "=" not in part:
+                    continue
+                name, path = part.split("=", 1)
+                if name.strip() and path.strip():
+                    self._env_refs[name.strip()] = path.strip()
+            self._apply_voice_registry(force=True)
             from batch.boot import maybe_prewarm
 
+            prewarm_transliteration()
             n = int(os.getenv("ARSENAL_PREWARM_B", "192"))
             try:
                 torch.cuda.synchronize()
@@ -1041,79 +1222,193 @@ class TTSEngine:
         finally:
             os.chdir(old)
 
+    def _registry_timestamp(self) -> float:
+        try:
+            return self.registry_path.stat().st_mtime
+        except OSError:
+            return 0.0
+
+    def _apply_voice_registry(self, force: bool = False) -> None:
+        import logging
+
+        data = load_registry(self.registry_path)
+        combined_profiles = dict(self._env_profiles)
+        combined_refs = dict(self._env_refs)
+        combined_profiles.update(data["profiles"])
+        combined_refs.update(data["refs"])
+        merged = {"profiles": combined_profiles, "refs": combined_refs}
+        limited = enforce_limit(merged, self.max_voice_entries)
+        if len(limited["profiles"]) + len(limited["refs"]) < len(combined_profiles) + len(combined_refs):
+            logging.getLogger(__name__).warning(
+                "voice registry capped at %s entries", self.max_voice_entries
+            )
+        with self._voice_lock:
+            self.profiles = limited["profiles"]
+            self.voice_refs = {"default": self.voice_refs.get("default", "")} if self.voice_refs.get("default") else {}
+            self.voice_refs.update(limited["refs"])
+            self.voice_refs = {k: v for k, v in self.voice_refs.items() if v}
+            self.registry_mtime = self._registry_timestamp()
+
+    def maybe_reload_voices(self) -> None:
+        now = time.monotonic()
+        if now - self._last_registry_check < 2.0:
+            return
+        self._last_registry_check = now
+        if self._registry_timestamp() != self.registry_mtime:
+            self._apply_voice_registry()
+
+    def clear_voice_streams(self, empty_cache: bool = True) -> None:
+        with self._voice_lock:
+            self.profile_streams.clear()
+            self.voice_ref_streams.clear()
+            self.mode_streams.clear()
+            self.fallback_streams.clear()
+            self.profile_voices.clear()
+            self.mixed_stream = None
+        try:
+            from batch import batched_stream
+
+            batched_stream._VOICE_MEM.clear()
+        except Exception:
+            pass
+        if empty_cache:
+            try:
+                import torch
+
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception:
+                pass
+
+    def reload_assets(self, clear_streams: bool = False) -> dict[str, Any]:
+        text_normalize_module.reload_tables()
+        translit_module.reload()
+        self._apply_voice_registry(force=True)
+        if clear_streams:
+            self.clear_voice_streams()
+        return {
+            "profiles": len(self.profiles),
+            "voice_refs": len(self.voice_refs),
+            "voice_registry": str(self.registry_path),
+        }
+
     def has_profile(self, profile_id: str) -> bool:
         import os as _os
 
-        path = self.profiles.get(profile_id)
+        text = str(profile_id)
+        if text.startswith("ref:"):
+            path = self.voice_refs.get(text[4:])
+        else:
+            path = self.profiles.get(text)
         return bool(path and _os.path.exists(path))
 
     def _profile_stream(self, profile_id: str) -> Any:
-        if not self.has_profile(profile_id):
-            raise ValueError(f"unknown voice profile {profile_id!r}")
-        stream = self.profile_streams.get(profile_id)
-        if stream is None:
-            stream = self._cls(
-                self.model,
-                voice_profile=self.profiles[profile_id],
-                max_first_tokens=int(os.getenv("ARSENAL_FIRST_TOKENS", "16")),
-                max_allowed_frames=int(os.getenv("ARSENAL_MAX_FRAMES", "192")),
-            )
-            self.profile_streams[profile_id] = stream
-        return stream
+        with self._voice_lock:
+            if not self.has_profile(profile_id):
+                raise ValueError(f"unknown voice profile {profile_id!r}")
+            stream = self.profile_streams.get(profile_id)
+            if stream is None:
+                stream = self._cls(
+                    self.model,
+                    voice_profile=self.profiles[profile_id],
+                    max_tokens=int(os.getenv("ARSENAL_MAX_TOKENS", "120")),
+                    max_first_tokens=int(os.getenv("ARSENAL_FIRST_TOKENS", "16")),
+                    max_allowed_frames=int(os.getenv("ARSENAL_MAX_FRAMES", "192")),
+                )
+                self.profile_streams[profile_id] = stream
+            return stream
+
+    def _is_conditioned(self, profile_id: str | None) -> bool:
+        if profile_id is None:
+            return self.default_is_profile
+        return not str(profile_id).startswith("ref:")
+
+    def _voice_ref_stream(self, voice_id: str) -> Any:
+        key = f"ref:{voice_id}"
+        with self._voice_lock:
+            stream = self.voice_ref_streams.get(key)
+            if stream is None:
+                path = self.voice_refs.get(voice_id)
+                if not path or not os.path.exists(path):
+                    raise ValueError(f"unknown voice reference {voice_id!r}")
+                stream = self._cls(
+                    self.model,
+                    voice=path,
+                    voice_seconds=float(os.getenv("ARSENAL_VOICE_SECONDS", "4.0")),
+                    max_tokens=int(os.getenv("ARSENAL_MAX_TOKENS", "120")),
+                    max_first_tokens=int(os.getenv("ARSENAL_FIRST_TOKENS", "16")),
+                    max_allowed_frames=int(os.getenv("ARSENAL_MAX_FRAMES", "192")),
+                )
+                self.voice_ref_streams[key] = stream
+            return stream
 
     def _stream_for(self, profile_id: str | None) -> Any:
         if profile_id is None:
             return self.stream
-        return self._profile_stream(profile_id)
+        text = str(profile_id)
+        if text.startswith("ref:"):
+            return self._voice_ref_stream(text[4:])
+        return self._profile_stream(text)
 
     def _mode_stream(self, profile_id: str | None, mode: str) -> Any:
         key = (profile_id, mode)
-        stream = self.mode_streams.get(key)
-        if stream is None:
-            source = self._stream_for(profile_id)
-            settings = CALL_STREAM_SETTINGS[mode]
-            stream = copy.copy(source)
-            stream.max_first_tokens = settings["max_first_tokens"]
-            stream.max_allowed_frames = settings["max_allowed_frames"]
-            stream.max_tokens = settings["max_tokens"]
-            stream._chunk_cache = {}
-            stream._ids_cache = dict(source._ids_cache)
-            stream.last_truncated_rows = []
-            self.mode_streams[key] = stream
-        return stream
+        with self._voice_lock:
+            stream = self.mode_streams.get(key)
+            if stream is None:
+                source = self._stream_for(profile_id)
+                settings = CALL_STREAM_SETTINGS[mode]
+                stream = copy.copy(source)
+                stream.max_first_tokens = settings["max_first_tokens"]
+                stream.max_allowed_frames = settings["max_allowed_frames"]
+                stream.max_tokens = settings["max_tokens"]
+                stream._chunk_cache = {}
+                stream._ids_cache = dict(source._ids_cache)
+                stream.last_truncated_rows = []
+                self.mode_streams[key] = stream
+            return stream
 
     def _normal_stream(self, profile_id: str | None) -> Any:
         key = ("default",) if profile_id is None else profile_id
-        stream = self.fallback_streams.get(key)
-        if stream is None:
-            source = self._stream_for(profile_id)
-            stream = copy.copy(source)
-            stream.voice_state = None
-            stream._ids_cache = dict(source._ids_cache)
-            stream._chunk_cache = dict(getattr(source, "_chunk_cache", {}))
-            stream.last_truncated_rows = []
-            self.fallback_streams[key] = stream
-        return stream
+        with self._voice_lock:
+            stream = self.fallback_streams.get(key)
+            if stream is None:
+                source = self._stream_for(profile_id)
+                stream = copy.copy(source)
+                stream.voice_state = None
+                stream._ids_cache = dict(source._ids_cache)
+                stream._chunk_cache = dict(getattr(source, "_chunk_cache", {}))
+                stream.last_truncated_rows = []
+                self.fallback_streams[key] = stream
+            return stream
 
     def _profile_voice(self, profile_id: str) -> Any:
-        voice = self.profile_voices.get(profile_id)
-        if voice is None:
-            import torch
+        with self._voice_lock:
+            voice = self.profile_voices.get(profile_id)
+            if voice is None:
+                text = str(profile_id)
+                if text.startswith("ref:"):
+                    voice = self._voice_ref_stream(text[4:]).voice[0]
+                else:
+                    import torch
 
-            data = torch.load(self.profiles[profile_id], map_location="cpu")
-            voice = data["voice_emb"][0].to(self.stream.voice.device)
-            self.profile_voices[profile_id] = voice
-        return voice
+                    data = torch.load(
+                        self.profiles[text], map_location="cpu", weights_only=True
+                    )
+                    voice = data["voice_emb"][0].to(self.stream.voice.device)
+                self.profile_voices[profile_id] = voice
+            return voice
 
     def _mixed_stream(self) -> Any:
-        if self.mixed_stream is None:
-            self.mixed_stream = self._cls(
-                self.model,
-                voices=[],
-                max_first_tokens=int(os.getenv("ARSENAL_FIRST_TOKENS", "16")),
-                max_allowed_frames=int(os.getenv("ARSENAL_MAX_FRAMES", "192")),
-            )
-        return self.mixed_stream
+        with self._voice_lock:
+            if self.mixed_stream is None:
+                self.mixed_stream = self._cls(
+                    self.model,
+                    voices=[],
+                    max_tokens=int(os.getenv("ARSENAL_MAX_TOKENS", "120")),
+                    max_first_tokens=int(os.getenv("ARSENAL_FIRST_TOKENS", "16")),
+                    max_allowed_frames=int(os.getenv("ARSENAL_MAX_FRAMES", "192")),
+                )
+            return self.mixed_stream
 
     def chunks_for(self, text: str, profile_id: str | None = None) -> list[str]:
         if self.stream is None:
@@ -1121,7 +1416,7 @@ class TTSEngine:
         return self._stream_for(profile_id)._text_chunks(text)
 
     def batch_key(self, text: str, profile_id: str | None = None) -> Any:
-        conditioned = profile_id is not None or self.default_is_profile
+        conditioned = self._is_conditioned(profile_id)
         if not conditioned:
             return None
         stream = self._stream_for(profile_id)
@@ -1153,7 +1448,7 @@ class TTSEngine:
         stream = self._stream_for(profile_id)
         if quality_stream_raw(stream_mode):
             stream = self._mode_stream(profile_id, stream_mode)
-        conditioned = profile_id is not None or self.default_is_profile
+        conditioned = self._is_conditioned(profile_id)
         if conditioned and len(texts) > 1:
             keys = {self.batch_key(text, profile_id) for text in texts}
             if len(keys) > 1:
@@ -1167,18 +1462,42 @@ class TTSRequest(BaseModel):
     text: str = Field(min_length=1)
     max_frames: int | None = Field(default=None, ge=1)
     voice_profile: str | None = None
+    voice: str | None = None
     lang: str | None = None
+    accent: str | None = None
 
 
 class BatchRequest(BaseModel):
     texts: list[str] = Field(min_length=1)
     max_frames: int | None = Field(default=None, ge=1)
     voice_profile: str | None = None
+    voice: str | None = None
     lang: str | None = None
+    accent: str | None = None
 
 
-def _normalized(text: str, lang: str | None = None) -> str:
-    return normalize_text(text, lang or os.getenv("ARSENAL_TEXT_LANG", "en"))
+def _check_accent(value: str | None) -> str:
+    accent = value or os.getenv("ARSENAL_ACCENT", DEFAULT_ACCENT)
+    if accent not in ACCENTS:
+        raise HTTPException(status_code=422, detail="unsupported accent")
+    return accent
+
+
+@lru_cache(maxsize=8192)
+def _normalized_cached(
+    text: str, lang: str | None, default: str, chosen: str
+) -> str:
+    resolved = resolve_lang(text, lang, default)
+    spoken = normalize_text(text, resolved)
+    return transliterate_spoken(spoken, resolved, chosen)
+
+
+def _normalized(text: str, lang: str | None = None, accent: str | None = None) -> str:
+    default = os.getenv("ARSENAL_TEXT_LANG", "en")
+    chosen = accent or os.getenv("ARSENAL_ACCENT", DEFAULT_ACCENT)
+    if chosen not in ACCENTS:
+        raise HTTPException(status_code=422, detail="unsupported accent")
+    return _normalized_cached(text, lang, default, chosen)
 
 
 def create_app(
@@ -1186,36 +1505,65 @@ def create_app(
     settings: Settings | None = None,
     start_engine: bool = True,
 ) -> FastAPI:
-    settings = settings or Settings(
-        max_batch=int(os.getenv("ARSENAL_MAX_BATCH", "224")),
-        max_queue=int(os.getenv("ARSENAL_MAX_QUEUE", "256")),
-        max_rows=int(os.getenv("ARSENAL_MAX_ROWS", "224")),
-        max_frames=int(os.getenv("ARSENAL_MAX_FRAMES", "192")),
-        timeout_s=float(os.getenv("ARSENAL_TIMEOUT_S", "30")),
-        max_texts=int(os.getenv("ARSENAL_MAX_TEXTS", "32")),
-        max_chars=int(os.getenv("ARSENAL_MAX_CHARS", "4000")),
-        sample_rate=int(os.getenv("ARSENAL_SAMPLE_RATE", "24000")),
-    )
+    settings = settings or Settings.from_env()
     metrics = Metrics()
-    engine = engine or TTSEngine(settings)
-    worker = BatchWorker(
-        engine, settings.max_batch, settings.max_queue, settings.max_rows, metrics
-    )
+    worker_sock = os.getenv("ARSENAL_WORKER_SOCK", "").strip()
+    worker_socks = os.getenv("ARSENAL_WORKER_SOCKS", "").strip()
+    if worker_socks:
+        items = [item.strip() for item in worker_socks.split(",") if item.strip()]
+        if items:
+            worker_sock = items[os.getpid() % len(items)]
+    worker_mode = os.getenv("ARSENAL_WORKER_MODE", "").strip().lower()
+    remote_frontend = bool(worker_sock) and worker_mode != "gpu"
+    if remote_frontend:
+        from batch.ipc import RemoteBatchWorker
+
+        engine = engine or TTSEngine(settings)
+        worker = RemoteBatchWorker(worker_sock, metrics)
+    else:
+        engine = engine or TTSEngine(settings)
+        worker = BatchWorker(
+            engine, settings.max_batch, settings.max_queue, settings.max_rows, metrics
+        )
     app = FastAPI(title="arsenal-tts")
     app.state.engine = engine
     app.state.worker = worker
     app.state.metrics = metrics
     app.state.settings = settings
-    app.state.start_engine = start_engine
+    app.state.start_engine = start_engine and not remote_frontend
     app.state.chunk_cache = ChunkCache()
+    app.state.remote_frontend = remote_frontend
+    app.state.worker_sock = worker_sock
+
+    app.state.started_at = time.monotonic()
 
     @app.on_event("startup")
     def load_engine() -> None:
+        app.state.started_at = time.monotonic()
         if app.state.start_engine and hasattr(engine, "load"):
             try:
                 engine.load()
             except Exception:
                 engine.ready = False
+
+    @app.on_event("shutdown")
+    async def shutdown_engine() -> None:
+        drain_s = float(os.getenv("ARSENAL_SHUTDOWN_DRAIN_S", "20"))
+        try:
+            await _wait_drained(timeout_s=drain_s, empty_cache=True)
+        finally:
+            worker.stop(timeout_s=5.0)
+
+    def _resolve_voice(voice_profile: str | None, voice: str | None) -> str | None:
+        getattr(engine, "maybe_reload_voices", lambda: None)()
+        if voice_profile:
+            return voice_profile
+        if voice:
+            ref = f"ref:{voice}"
+            if getattr(engine, "has_profile", lambda _: False)(ref):
+                return ref
+            return voice
+        return None
 
     def validate(
         texts: list[str], profile_id: str | None = None, max_frames: int | None = None
@@ -1265,14 +1613,64 @@ def create_app(
                     raise HTTPException(status_code=499, detail="request cancelled") from exc
                 except ValueError as exc:
                     raise HTTPException(status_code=413, detail=str(exc)) from exc
-                except Exception as exc:
-                    raise HTTPException(status_code=500, detail=str(exc)) from exc
+                except Exception:
+                    logging.getLogger(__name__).exception("tts job failed")
+                    raise HTTPException(status_code=500, detail="internal error") from None
+
+    def _asset_status() -> dict[str, Any]:
+        norm_default = os.path.join(os.path.dirname(__file__), "normalize_tables.json")
+        transit_default = os.path.join(os.path.dirname(__file__), "transliteration", "data")
+        norm_env = os.getenv("ARSENAL_NORMALIZE_TABLES")
+        transit_env = os.getenv("ARSENAL_TRANSIT_DATA")
+        norm = norm_env if norm_env and os.path.exists(norm_env) else norm_default
+        transit = transit_env if transit_env and os.path.isdir(transit_env) else transit_default
+        reg = str(getattr(engine, "registry_path", registry_path()))
+        return {
+            "normalize_path": norm,
+            "normalize_ok": os.path.exists(norm),
+            "transliteration_path": transit,
+            "transliteration_ok": os.path.isdir(transit),
+            "voice_registry_path": reg,
+            "voice_registry_ok": os.path.exists(reg),
+        }
 
     @app.get("/health")
     def health() -> JSONResponse:
-        ready = bool(getattr(engine, "ready", False))
+        assets = _asset_status()
+        remote = getattr(app.state, "remote_frontend", False)
+        if remote:
+            rh = worker.remote_health() if hasattr(worker, "remote_health") else {}
+            ready = bool(rh.get("ready")) and assets["normalize_ok"] and assets["transliteration_ok"]
+            payload = {
+                "ready": ready,
+                "version": BUILD_VERSION,
+                "model": os.getenv("ARSENAL_MODEL_DIR", "unknown"),
+                "device": "remote-gpu",
+                "gpu": None,
+                "uptime_s": round(time.monotonic() - app.state.started_at, 1),
+                "voice_profiles": 0,
+                "voice_refs": 0,
+                "max_voice_entries": 0,
+                "assets": assets,
+                "queue_depth": rh.get("queue_depth", worker.depth),
+                "max_queue": settings.max_queue,
+                "prewarm_ms": 0.0,
+                "metrics": rh.get("metrics", metrics.snapshot()),
+                "active_call_sessions": rh.get("active_call_sessions", 0),
+            }
+            return JSONResponse(payload, status_code=200 if ready else 503)
+        ready = bool(getattr(engine, "ready", False)) and assets["normalize_ok"] and assets["transliteration_ok"]
         payload = {
             "ready": ready,
+            "version": BUILD_VERSION,
+            "model": os.getenv("ARSENAL_MODEL_DIR", "unknown"),
+            "device": "cuda" if torch.cuda.is_available() else "cpu",
+            "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
+            "uptime_s": round(time.monotonic() - app.state.started_at, 1),
+            "voice_profiles": len(getattr(engine, "profiles", {})),
+            "voice_refs": len(getattr(engine, "voice_refs", {})),
+            "max_voice_entries": int(getattr(engine, "max_voice_entries", 0)),
+            "assets": assets,
             "queue_depth": worker.depth,
             "max_queue": settings.max_queue,
             "prewarm_ms": round(float(getattr(engine, "prewarm_ms", 0.0)), 1),
@@ -1280,9 +1678,51 @@ def create_app(
         }
         return JSONResponse(payload, status_code=200 if ready else 503)
 
+    @app.post("/admin/reload")
+    async def admin_reload(request: Request) -> dict[str, Any]:
+        token = os.getenv("ARSENAL_ADMIN_TOKEN", "")
+        supplied = request.headers.get("x-admin-token", "")
+        if not token or not hmac.compare_digest(token, supplied):
+            raise HTTPException(status_code=404, detail="not found")
+        getattr(engine, "maybe_reload_voices", lambda: None)()
+        _normalized_cached.cache_clear()
+        clear = request.query_params.get("clear_streams") == "1"
+        reload_fn = getattr(engine, "reload_assets", None)
+        if reload_fn is not None:
+            result = reload_fn(clear_streams=clear)
+        else:
+            result = {"profiles": len(getattr(engine, "profiles", {}))}
+        return {"ok": True, **result}
+
     @app.get("/metrics")
     def metrics_view() -> dict[str, Any]:
+        remote = getattr(app.state, "remote_frontend", False)
+        local = metrics.snapshot()
+        if remote and hasattr(worker, "remote_metrics"):
+            rm = worker.remote_metrics()
+            merged = dict(rm.get("metrics") or {})
+            for key, value in local.items():
+                if key.startswith("ws_"):
+                    merged[key] = value
+            return {
+                "version": BUILD_VERSION,
+                "metrics": merged,
+                "frontend_metrics": local,
+                "queue_depth": rm.get("queue_depth", worker.depth),
+                "active_call_sessions": rm.get("active_call_sessions", worker.active_call_sessions),
+                "max_batch": settings.max_batch,
+                "max_rows": settings.max_rows,
+                "max_queue": settings.max_queue,
+                "max_frames": settings.max_frames,
+                "batch_window_ms": int(os.getenv("ARSENAL_BATCH_WINDOW_MS", "150")),
+                "accent": os.getenv("ARSENAL_ACCENT", DEFAULT_ACCENT),
+                "indic_lite_always_on": True,
+                "voice_profiles": rm.get("voice_profiles", []),
+                "voice_refs": rm.get("voice_refs", []),
+            }
+        getattr(engine, "maybe_reload_voices", lambda: None)()
         return {
+            "version": BUILD_VERSION,
             "metrics": metrics.snapshot(),
             "queue_depth": worker.depth,
             "max_batch": settings.max_batch,
@@ -1290,6 +1730,10 @@ def create_app(
             "max_queue": settings.max_queue,
             "max_frames": settings.max_frames,
             "batch_window_ms": int(os.getenv("ARSENAL_BATCH_WINDOW_MS", "150")),
+            "accent": os.getenv("ARSENAL_ACCENT", DEFAULT_ACCENT),
+            "indic_lite_always_on": True,
+            "voice_profiles": sorted(getattr(engine, "profiles", {})),
+            "voice_refs": sorted(getattr(engine, "voice_refs", {})),
         }
 
     @app.get("/debug/reset")
@@ -1297,22 +1741,27 @@ def create_app(
         if os.getenv("ARSENAL_DEBUG") != "1":
             raise HTTPException(status_code=404, detail="not found")
         metrics.reset()
+        if getattr(app.state, "remote_frontend", False) and hasattr(worker, "reset_metrics"):
+            worker.reset_metrics()
         return {"ok": True}
 
     @app.post("/tts")
     async def tts(body: TTSRequest, request: Request) -> Response:
         t0 = time.perf_counter_ns()
         _note_arrival(request)
-        body.text = _normalized(body.text, body.lang)
-        validate([body.text], body.voice_profile, body.max_frames)
+        accent = _check_accent(body.accent)
+        voice_id = _resolve_voice(body.voice_profile, body.voice)
+        body.text = _normalized(body.text, body.lang, accent)
+        validate([body.text], voice_id, body.max_frames)
         t_validate = time.perf_counter_ns()
         call_mode = request.query_params.get("mode") == "call"
         if call_mode:
-            stream = engine._stream_for(body.voice_profile)
+            stream = engine._stream_for(voice_id)
             requested = int(request.query_params.get("first_max_frames", "0") or 0)
             est = estimate_first_max_frames(stream, body.text)
-            first_frames = requested if requested > 0 else int(os.getenv("ARSENAL_CALL_FIRST_MAX_FRAMES", str(est)))
-            first_frames = max(16, min(first_frames, body.max_frames))
+            audio_cap = body.max_frames or settings.max_frames
+            first_frames = requested if requested > 0 else int(os.getenv("ARSENAL_CALL_FIRST_MAX_FRAMES", "24"))
+            first_frames = max(16, min(first_frames, audio_cap))
             cache: ChunkCache = app.state.chunk_cache
             chunks = await asyncio.get_running_loop().run_in_executor(
                 _CHUNK_POOL, cache.get_or_split, (body.text, first_frames),
@@ -1320,7 +1769,7 @@ def create_app(
             )
         else:
             chunks = await asyncio.get_running_loop().run_in_executor(
-                _CHUNK_POOL, engine.chunks_for, body.text, body.voice_profile
+                _CHUNK_POOL, engine.chunks_for, body.text, voice_id
             )
         t1 = time.perf_counter_ns()
         metrics.record_chunk((t1 - t_validate) / 1e6)
@@ -1330,10 +1779,10 @@ def create_app(
         for i, chunk in enumerate(chunks):
             mf = body.max_frames
             if call_mode:
-                est = estimate_first_max_frames(engine._stream_for(body.voice_profile), chunk)
-                mf = max(24, min(int(est), body.max_frames))
+                est = estimate_first_max_frames(engine._stream_for(voice_id), chunk)
+                mf = max(24, min(int(est), body.max_frames or settings.max_frames))
             try:
-                job = worker.submit([chunk], mf, body.voice_profile, priority=0, mode=CALL_MODE if call_mode else "normal",
+                job = worker.submit([chunk], mf, voice_id, priority=0, mode=CALL_MODE if call_mode else "normal",
                                     job_class=JobClass.CALL_FIRST if call_mode and i==0 else (JobClass.CALL_CONT if call_mode else JobClass.NORMAL))
             except QueueFull as exc:
                 raise HTTPException(status_code=503, detail="queue is full") from exc
@@ -1346,7 +1795,9 @@ def create_app(
             parts.append(arr)
             chunk_logs.append({"index":i,"text":chunk,"frames_cap":mf,"cap_hit":bool(getattr(job,'cap_hit',False)),"audio_sec":len(arr)/settings.sample_rate})
             if getattr(job,'cap_hit',False):
-                logging.getLogger(__name__).warning("CAP_HIT /tts chunk=%s frames=%s text=%r", i, mf, chunk)
+                logging.getLogger(__name__).warning(
+                    "CAP_HIT /tts chunk=%s frames=%s chars=%s", i, mf, len(chunk)
+                )
         if call_mode:
             _assert_text_integrity(body.text, [c["text"] for c in chunk_logs])
             if len(parts) == 1:
@@ -1364,18 +1815,21 @@ def create_app(
         request_start = time.monotonic()
         t_handler = time.perf_counter_ns()
         _note_arrival(request)
-        body.text = _normalized(body.text, body.lang)
-        validate([body.text], body.voice_profile, body.max_frames)
+        accent = _check_accent(body.accent)
+        voice_id = _resolve_voice(body.voice_profile, body.voice)
+        body.text = _normalized(body.text, body.lang, accent)
+        validate([body.text], voice_id, body.max_frames)
         t_validate = time.perf_counter_ns()
         call_mode = request.query_params.get("mode") == "call"
         if call_mode:
-            stream = engine._stream_for(body.voice_profile)
+            stream = engine._stream_for(voice_id)
             requested = int(request.query_params.get("first_max_frames", "0") or 0)
             est = estimate_first_max_frames(stream, body.text)
-            first_frames = requested if requested > 0 else int(os.getenv("ARSENAL_CALL_FIRST_MAX_FRAMES", str(est)))
-            first_frames = max(16, min(first_frames, body.max_frames))
+            audio_cap = body.max_frames or settings.max_frames
+            first_frames = requested if requested > 0 else int(os.getenv("ARSENAL_CALL_FIRST_MAX_FRAMES", "24"))
+            first_frames = max(16, min(first_frames, audio_cap))
             cont_frames = min(
-                int(os.getenv("ARSENAL_CALL_CONT_MAX_FRAMES", "192")), body.max_frames
+                int(os.getenv("ARSENAL_CALL_CONT_MAX_FRAMES", "192")), audio_cap
             )
             cache: ChunkCache = app.state.chunk_cache
             chunks = await asyncio.get_running_loop().run_in_executor(
@@ -1388,7 +1842,7 @@ def create_app(
             first_frames = body.max_frames
             cont_frames = body.max_frames
             chunks = await asyncio.get_running_loop().run_in_executor(
-                _CHUNK_POOL, engine.chunks_for, body.text, body.voice_profile
+                _CHUNK_POOL, engine.chunks_for, body.text, voice_id
             )
         t_chunks = time.perf_counter_ns()
         metrics.record_chunk((t_chunks - t_validate) / 1e6)
@@ -1430,7 +1884,7 @@ def create_app(
                 job = worker.submit(
                     [text],
                     frames,
-                    body.voice_profile,
+                    voice_id,
                     on_chunk=on_chunk,
                     **kwargs,
                 )
@@ -1483,7 +1937,8 @@ def create_app(
                 raise exc
             if isinstance(exc, ValueError):
                 raise HTTPException(status_code=413, detail=str(exc)) from exc
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            logging.getLogger(__name__).exception("tts stream failed")
+            raise HTTPException(status_code=500, detail="internal error") from None
         first = await first_task
         if first is None:
             raise HTTPException(status_code=500, detail="no audio")
@@ -1494,126 +1949,39 @@ def create_app(
 
         async def generate():
             try:
-                if not call_mode:
-                    job = state["job"]
-                    yield first
-                    while True:
-                        if await request.is_disconnected():
-                            job = state.get("job")
-                            if job is not None:
-                                job.cancelled = True; job.stop.set()
-                            metrics.add("cancelled"); break
-                        if done.is_set():
-                            if state["error"] is not None: break
-                            if state["index"] >= len(chunks):
-                                while not chunks_out.empty():
-                                    rest = chunks_out.get_nowait()
-                                    if rest is not None: yield rest
-                                break
-                            submit_next(); job = state["job"]
-                        try:
-                            item = await asyncio.wait_for(chunks_out.get(), 0.05)
-                        except asyncio.TimeoutError:
-                            continue
-                        if item is not None: yield item
-                    return
-                # call mode: collect per-chunk full audio from already-submitted pipeline? easier: rebuild as smoothed prefetch
-                sr = settings.sample_rate
-                holdback = int(sr * 0.04)
-                prev_tail = np.zeros(0, dtype=np.float32)
-                prev_rms = None
-                chunk_meta = []
-                pause_comp = StreamPauseCompressor(sr=sr, holdback_ms=50)
-                def _yield_pcm(arr, final=False):
-                    out = pause_comp.push(arr, final=final)
-                    if out.size == 0:
-                        return b""
-                    return (np.clip(out,-1,1)*32767).astype('<i2').tobytes()
-
-                async def run_one(idx, ch):
-                    mf = first_frames if idx == 0 else cont_frames
-                    frame_q: asyncio.Queue = asyncio.Queue()
-                    first_ev = asyncio.Event()
-                    def on_frame(frame, elapsed, _q=frame_q, _f=first_ev):
-                        data = pcm_bytes(frame)
-                        loop.call_soon_threadsafe(_q.put_nowait, data)
-                        if not _f.is_set(): loop.call_soon_threadsafe(_f.set)
-                    job = worker.submit([ch], mf, body.voice_profile,
-                                        job_class=JobClass.CALL_FIRST if idx == 0 else JobClass.CALL_CONT,
-                                        mode=CALL_MODE, on_chunk=on_frame)
-                    job.chunk_texts = [ch]
-                    job.future.add_done_callback(lambda _fut, _q=frame_q: loop.call_soon_threadsafe(_q.put_nowait, None))
-                    try: await asyncio.wait_for(first_ev.wait(), timeout=30)
-                    except Exception: pass
-                    return job, frame_q, mf
-
-                next_idx = 0
-                current = asyncio.create_task(run_one(next_idx, chunks[next_idx])); next_idx += 1
-                prefetched = asyncio.create_task(run_one(next_idx, chunks[next_idx])) if next_idx < len(chunks) else None
-                if prefetched: next_idx += 1
-                idx = 0
-                while idx < len(chunks):
-                    job, frame_q, mf = await current
-                    bufs = []
-                    while True:
-                        d = await frame_q.get()
-                        if d is None: break
-                        bufs.append(np.frombuffer(d, dtype='<i2').astype(np.float32) / 32768.0)
-                    audio = await asyncio.wrap_future(job.future)
-                    arr = np.concatenate(bufs) if bufs else (audio[0].detach().float().cpu().numpy() if hasattr(audio[0], 'detach') else np.asarray(audio[0], dtype=np.float32))
-                    cap_hit = bool(getattr(job, 'cap_hit', False))
-                    chunk_meta.append({"index": idx, "text": chunks[idx], "frames_cap": mf, "cap_hit": cap_hit, "eos_reached": not cap_hit, "audio_sec": round(len(arr)/sr,4)})
-                    if cap_hit: logging.getLogger(__name__).warning("CAP_HIT /tts/stream chunk=%s frames=%s text=%r", idx, mf, chunks[idx])
-                    a, prev_rms = smooth_chunk(arr, sr=sr, is_first=(idx==0), is_last=(idx==len(chunks)-1), prev_rms=prev_rms)
-                    # determine pause by punctuation
-                    txt = chunks[idx].rstrip()
-                    pause_ms = 200 if re.search(r'[.?!]$', txt) else (100 if re.search(r'[,;:]$', txt) else 20)
-                    if idx > 0:
-                        cf = min(len(prev_tail), len(a), int(sr * 0.02))
-                        if cf > 1:
-                            w = np.linspace(1.0, 0.0, cf, dtype=np.float32)
-                            cross = prev_tail[-cf:] * w + a[:cf] * (1.0 - w)
-                            send = np.concatenate([prev_tail[:-cf], cross]) if len(prev_tail) > cf else cross
-                            a = a[cf:]
-                        else:
-                            send = prev_tail
-                        send = np.concatenate([send, np.zeros(int(sr * pause_ms / 1000), dtype=np.float32)])
-                        if len(send) > holdback:
-                            b=_yield_pcm(send[:-holdback]); 
-                            if b: yield b
-                            prev_tail = send[-holdback:]
-                        else:
-                            prev_tail = send
-                    if len(a) > holdback:
-                        out = a[:-holdback]
-                        if idx == 0:
-                            b=_yield_pcm(out); 
-                            if b: yield b
-                            prev_tail = a[-holdback:]
-                        else:
-                            prev_tail = np.concatenate([prev_tail, out]) if len(prev_tail) else out
-                            if len(prev_tail) > holdback:
-                                b=_yield_pcm(prev_tail[:-holdback]); 
-                                if b: yield b
-                                prev_tail = prev_tail[-holdback:]
-                    else:
-                        prev_tail = np.concatenate([prev_tail, a]) if idx > 0 else a
-                    idx += 1
-                    if prefetched is not None:
-                        current = prefetched
-                        prefetched = asyncio.create_task(run_one(next_idx, chunks[next_idx])) if next_idx < len(chunks) else None
-                        if prefetched: next_idx += 1
-                    elif idx < len(chunks):
-                        current = asyncio.create_task(run_one(idx, chunks[idx])); next_idx = idx + 1
-                    else:
+                job = state["job"]
+                yield first
+                while True:
+                    if await request.is_disconnected():
+                        job = state.get("job")
+                        if job is not None:
+                            job.cancelled = True
+                            job.stop.set()
+                        metrics.add("cancelled")
                         break
-                b=_yield_pcm(prev_tail, final=True)
-                if b: yield b
-                _assert_text_integrity(body.text, [m["text"] for m in chunk_meta])
+                    if done.is_set():
+                        if state["error"] is not None:
+                            break
+                        if state["index"] >= len(chunks):
+                            while not chunks_out.empty():
+                                rest = chunks_out.get_nowait()
+                                if rest is not None:
+                                    yield rest
+                            break
+                        submit_next()
+                        job = state["job"]
+                    try:
+                        item = await asyncio.wait_for(chunks_out.get(), 0.05)
+                    except asyncio.TimeoutError:
+                        continue
+                    if item is not None:
+                        yield item
             finally:
                 job = state.get("job")
-                if job is not None: job.stop.set()
-                if call_mode: worker.exit_call()
+                if job is not None:
+                    job.stop.set()
+                if call_mode:
+                    worker.exit_call()
 
         if call_mode:
             worker.enter_call()
@@ -1632,12 +2000,14 @@ def create_app(
     async def ws_tts(ws: WebSocket) -> None:
         await ws.accept()
         loop = asyncio.get_running_loop()
+        skip_control = os.getenv("ARSENAL_WS_NO_CONTROL") == "1"
         cache: ChunkCache = app.state.chunk_cache
         state: dict[str, Any] = {
             "profile": None,
             "started": False,
             "cancelled": False,
-            "lang": os.getenv("ARSENAL_TEXT_LANG", "en"),
+            "lang": None,
+            "accent": None,
             "stream_mode": resolve_call_stream_mode(),
         }
         try:
@@ -1645,21 +2015,35 @@ def create_app(
                 msg = await ws.receive_json()
                 action = msg.get("type") or msg.get("action")
                 if action == "start":
+                    if state["started"]:
+                        await ws.send_json({"event": "error", "detail": "already started"})
+                        continue
                     try:
                         mode = resolve_call_stream_mode(msg.get("stream_mode") or msg.get("mode"))
                     except ValueError as exc:
                         await ws.send_json({"event": "error", "detail": str(exc)})
                         continue
-                    profile = msg.get("voice_profile") or msg.get("voice")
-                    if profile is not None and not getattr(
-                        engine, "has_profile", lambda _: False
-                    )(profile):
+                    profile = _resolve_voice(
+                        msg.get("voice_profile"), msg.get("voice")
+                    )
+                    if (
+                        profile is not None
+                        and not getattr(app.state, "remote_frontend", False)
+                        and not getattr(engine, "has_profile", lambda _: False)(profile)
+                    ):
                         await ws.send_json(
                             {"event": "error", "detail": "unknown voice profile"}
                         )
                         continue
                     state["profile"] = profile
                     state["lang"] = msg.get("lang") or state["lang"]
+                    requested_accent = msg.get("accent") or os.getenv(
+                        "ARSENAL_ACCENT", DEFAULT_ACCENT
+                    )
+                    if requested_accent not in ACCENTS:
+                        await ws.send_json({"event": "error", "detail": "unsupported accent"})
+                        continue
+                    state["accent"] = requested_accent
                     state["stream_mode"] = mode
                     state["started"] = True
                     state["cancelled"] = False
@@ -1669,12 +2053,85 @@ def create_app(
                     if not state["started"]:
                         await ws.send_json({"event": "error", "detail": "send start first"})
                         continue
-                    text = _normalized(str(msg.get("text") or ""), state.get("lang"))
+                    t_arrive_ns = time.perf_counter_ns()
+                    recv_spread = None
+                    if msg.get("sent_ns"):
+                        try:
+                            recv_spread = (time.time_ns() - int(msg["sent_ns"])) / 1e6
+                        except (TypeError, ValueError):
+                            recv_spread = None
+                    raw_text = str(msg.get("text") or "")
+                    if len(raw_text) > settings.max_chars:
+                        await ws.send_json({"event": "error", "detail": "text is too long"})
+                        continue
+                    text = _normalized(raw_text, state.get("lang"), state.get("accent"))
+                    t_norm_ns = time.perf_counter_ns()
                     if not text:
                         await ws.send_json({"event": "error", "detail": "empty text"})
                         continue
+                    if getattr(app.state, "remote_frontend", False):
+                        frame_q: asyncio.Queue = asyncio.Queue()
+                        metrics.record_ws_timing(None, None, recv_spread)
+
+                        def _put_frame(data: bytes) -> None:
+                            try:
+                                frame_q.put_nowait(data)
+                            except asyncio.QueueFull:
+                                pass
+
+                        samples = [0]
+
+                        def on_pcm(data: bytes) -> None:
+                            samples[0] += len(data) // 2
+                            loop.call_soon_threadsafe(_put_frame, data)
+
+                        try:
+                            max_frames = max(1, min(int(msg.get("max_frames") or settings.max_frames), settings.max_frames))
+                            job = worker.submit(
+                                [text],
+                                max_frames,
+                                profile,
+                                job_class=JobClass.CALL_FIRST,
+                                mode=state["stream_mode"],
+                                stream_mode=state["stream_mode"],
+                                on_pcm=on_pcm,
+                            )
+                        except QueueFull:
+                            await ws.send_json({"event": "error", "detail": "queue is full"})
+                            continue
+                        if not skip_control:
+                            await ws.send_json({"event": "chunk_start", "index": 0, "frames": max_frames, "text": text, "stream_mode": state["stream_mode"]})
+                        def _deliver_sentinel() -> None:
+                            try:
+                                frame_q.put_nowait(None)
+                            except asyncio.QueueFull:
+                                loop.call_later(0.01, _deliver_sentinel)
+                        job.future.add_done_callback(lambda _f: loop.call_soon_threadsafe(_deliver_sentinel))
+                        while True:
+                            item = await frame_q.get()
+                            if item is None:
+                                break
+                            if isinstance(item, (bytes, bytearray)):
+                                await ws.send_bytes(item)
+                            else:
+                                await ws.send_json(item)
+                        await ws.send_json({
+                            "event": "chunk_done",
+                            "index": 0,
+                            "text": text,
+                            "frames_cap": max_frames,
+                            "cap_hit": False,
+                            "eos_reached": True,
+                            "audio_sec": round(samples[0] / float(settings.sample_rate), 4),
+                            "samples": samples[0],
+                        })
+                        continue
                     profile = state["profile"]
-                    audio_cap = int(msg.get("max_frames") or settings.max_frames)
+                    try:
+                        audio_cap = int(msg.get("max_frames") or settings.max_frames)
+                    except (TypeError, ValueError):
+                        audio_cap = settings.max_frames
+                    audio_cap = max(1, min(audio_cap, settings.max_frames))
                     max_frames = audio_cap
                     first_only = bool(msg.get("first_only"))
                     t_recv_ns = time.perf_counter_ns()
@@ -1688,12 +2145,19 @@ def create_app(
                         chunk_stream = engine._mode_stream(profile, mode)
                     else:
                         chunk_stream = stream
+                    t_stream_ns = time.perf_counter_ns()
                     quality_cap = CALL_STREAM_SETTINGS[mode]["max_allowed_frames"]
                     if quality_stream_raw(mode):
                         max_frames = max(max_frames, quality_cap)
                     requested = int(msg.get("first_max_frames") or 0)
-                    est = estimate_first_max_frames(chunk_stream, text)
-                    first_frames = requested if requested > 0 else int(os.getenv("ARSENAL_CALL_FIRST_MAX_FRAMES", str(est)))
+                    if mode in ("sentence", "latency"):
+                        est = 0
+                        default_first = "24"
+                    else:
+                        est = estimate_first_max_frames(chunk_stream, text)
+                        default_first = str(est)
+                    t_est_ns = time.perf_counter_ns()
+                    first_frames = requested if requested > 0 else int(os.getenv("ARSENAL_CALL_FIRST_MAX_FRAMES", default_first))
                     min_frames = int(os.getenv("ARSENAL_LATENCY_MIN_FRAMES", "8")) if mode == "latency" else 24
                     first_frames = max(min_frames, min(first_frames, max_frames))
                     cont_frames = min(
@@ -1703,7 +2167,15 @@ def create_app(
                     if mode == "utterance":
                         chunks = [text]
                     elif mode == "sentence":
-                        chunks = await loop.run_in_executor(_CHUNK_POOL, chunk_stream._text_chunks, text)
+                        if first_only:
+                            chunks = [text]
+                        else:
+                            chunks = await loop.run_in_executor(_CHUNK_POOL, chunk_stream._text_chunks, text)
+                        if chunks:
+                            words = chunks[0].split()
+                            per = first_chunk_words(chunks[0], first_frames)
+                            if len(words) > per:
+                                chunks = [" ".join(words[:per]), " ".join(words[per:])] + chunks[1:]
                     elif mode == "latency":
                         words = text.split()
                         per = first_chunk_words(text, audio_cap)
@@ -1723,6 +2195,7 @@ def create_app(
                             (text, first_frames),
                             lambda: split_call_text(chunk_stream, text, first_frames),
                         )
+                    t_chunk_ns = time.perf_counter_ns()
                     chunk_meta = []
                     total_samples = 0
                     for index, chunk in enumerate(chunks):
@@ -1730,18 +2203,79 @@ def create_app(
                             break
                         chunk_mode = chunk_modes[index] if index < len(chunk_modes) else mode
                         cls = JobClass.CALL_FIRST if index == 0 else JobClass.CALL_CONT
-                        est_chunk = estimate_first_max_frames(chunk_stream, chunk)
-                        frames = max(min_frames, min(int(est_chunk), max_frames))
-                        if mode == "utterance":
-                            frames = min(max_frames, quality_cap)
-                        elif mode == "sentence" or (mode == "latency" and chunk_mode == "sentence"):
-                            frames = max(24, min(int(est_chunk), CALL_STREAM_SETTINGS["sentence"]["max_allowed_frames"]))
+                        if mode == "sentence" and index == 0:
+                            frames = max(8, min(first_frames, max_frames))
+                            est_chunk = 0
+                        else:
+                            est_chunk = estimate_first_max_frames(chunk_stream, chunk)
+                            frames = max(min_frames, min(int(est_chunk), max_frames))
+                            if mode == "utterance":
+                                frames = min(max_frames, quality_cap)
+                            elif mode == "sentence" or (mode == "latency" and chunk_mode == "sentence"):
+                                frames = max(24, min(int(est_chunk), CALL_STREAM_SETTINGS["sentence"]["max_allowed_frames"]))
                         # tokens*3+16 policy - generous, no truncation
                         t_submit_ns = time.perf_counter_ns()
-                        frame_q: asyncio.Queue = asyncio.Queue()
+                        if index == 0:
+                            metrics.record_ws_prep(
+                                (t_norm_ns - t_arrive_ns) / 1e6,
+                                (t_stream_ns - t_norm_ns) / 1e6,
+                                (t_est_ns - t_stream_ns) / 1e6,
+                                (t_chunk_ns - t_est_ns) / 1e6,
+                                (t_submit_ns - t_chunk_ns) / 1e6,
+                            )
+                        frame_q: asyncio.Queue = asyncio.Queue(maxsize=512)
+                        job_holder: dict[str, Any] = {}
+                        frame_lock = threading.Lock()
+                        frame_group: list[Any] = []
+                        first_frame = True
+                        group_size = max(1, int(os.getenv("ARSENAL_WS_FRAME_GROUP", "4")))
+
+                        def _put_frame(data: bytes) -> None:
+                            try:
+                                frame_q.put_nowait(data)
+                            except asyncio.QueueFull:
+                                active = job_holder.get("job")
+                                if active is not None:
+                                    active.cancelled = True
+                                    active.stop.set()
+                                metrics.add("slow_clients")
+
+                        def _put_blob(data: bytes) -> None:
+                            _put_frame(data)
+
+                        def _pcm_group(items: list[Any]) -> bytes:
+                            if hasattr(items[0], "detach"):
+                                stacked = torch.stack([item.float() for item in items])
+                                pcm = torch.clamp(
+                                    stacked * 32767.0, -32768.0, 32767.0
+                                ).to(torch.int16).cpu().numpy()
+                            else:
+                                data = np.stack([np.asarray(item, dtype="float32") for item in items])
+                                pcm = (np.clip(data, -1.0, 1.0) * 32767.0).astype("<i2")
+                            return np.ascontiguousarray(pcm).astype("<i2", copy=False).tobytes()
+
+                        def _flush_group() -> None:
+                            with frame_lock:
+                                pending = frame_group[:]
+                                frame_group.clear()
+                            if pending:
+                                loop.call_soon_threadsafe(_put_blob, _pcm_group(pending))
+
                         def on_frame(frame: Any, elapsed: float, _q=frame_q) -> None:
-                            data = pcm_bytes(frame)
-                            loop.call_soon_threadsafe(_q.put_nowait, data)
+                            nonlocal first_frame
+                            if first_frame:
+                                first_frame = False
+                                loop.call_soon_threadsafe(_put_frame, pcm_bytes(frame))
+                                return
+                            with frame_lock:
+                                frame_group.append(frame.detach() if hasattr(frame, "detach") else frame)
+                                ready = len(frame_group) >= group_size
+                                if ready:
+                                    pending = frame_group[:]
+                                    frame_group.clear()
+                            if ready:
+                                loop.call_soon_threadsafe(_put_blob, _pcm_group(pending))
+
                         try:
                             job = worker.submit(
                                 [chunk], frames, profile,
@@ -1752,14 +2286,24 @@ def create_app(
                             job.t["submit"] = t_submit_ns
                             job.t["ws"] = 1
                             job.chunk_texts = [chunk]
+                            job_holder["job"] = job
                             if index == 0:
                                 metrics.record_ws_timing((t_submit_ns - t_recv_ns) / 1e6, None, send_to_recv)
                         except QueueFull:
                             await ws.send_json({"event": "error", "detail": "queue is full"})
                             break
-                        await ws.send_json({"event": "chunk_start", "index": index, "frames": frames, "text": chunk, "stream_mode": chunk_mode})
+                        if not skip_control:
+                            await ws.send_json({"event": "chunk_start", "index": index, "frames": frames, "text": chunk, "stream_mode": chunk_mode})
                         t_job_ns = time.perf_counter_ns()
-                        job.future.add_done_callback(lambda _f, _q=frame_q: loop.call_soon_threadsafe(_q.put_nowait, None))
+                        def _deliver_sentinel(_q=frame_q):
+                            try:
+                                _q.put_nowait(None)
+                            except asyncio.QueueFull:
+                                loop.call_later(0.01, _deliver_sentinel, _q)
+                        def _finish(_f):
+                            _flush_group()
+                            loop.call_soon_threadsafe(_deliver_sentinel)
+                        job.future.add_done_callback(_finish)
                         samples = 0
                         first_sent_ns = None
                         comp = (
@@ -1786,11 +2330,24 @@ def create_app(
                         first_raw_sent = False
 
                         async def _drain_frames():
-                            nonlocal first_raw_sent
+                            nonlocal first_raw_sent, first_sent_ns, samples
                             while True:
                                 data = await frame_q.get()
                                 if data is None:
                                     break
+                                if comp is None:
+                                    if not data:
+                                        continue
+                                    await ws.send_bytes(data)
+                                    if first_sent_ns is None:
+                                        first_sent_ns = time.perf_counter_ns()
+                                        job.t["first_byte_sent"] = first_sent_ns
+                                        emit_ns = job.t.get("first_emit")
+                                        after_emit = (first_sent_ns - emit_ns) / 1e6 if emit_ns else None
+                                        if index == 0:
+                                            metrics.record_ws_phase((first_sent_ns - t_job_ns) / 1e6, 0.0, 0.0, after_emit)
+                                    samples += len(data) // 2
+                                    continue
                                 arr = np.frombuffer(data, dtype='<i2').astype(np.float32) / 32768.0
                                 if comp is not None and not first_raw_sent:
                                     first_raw_sent = True
@@ -1813,17 +2370,25 @@ def create_app(
                         chunk_meta.append(meta)
                         total_samples += samples
                         if cap_hit:
-                            logging.getLogger(__name__).warning("CAP_HIT chunk=%s frames=%s text=%r", index, frames, chunk)
+                            logging.getLogger(__name__).warning(
+                                "CAP_HIT ws chunk=%s frames=%s chars=%s",
+                                index,
+                                frames,
+                                len(chunk),
+                            )
                         await ws.send_json({"event": "chunk_done", **meta})
                         if first_only:
                             break
                     if not first_only:
                         try:
                             _assert_text_integrity(text, [m["text"] for m in chunk_meta])
-                        except Exception as e:
-                            await ws.send_json({"event": "error", "detail": str(e)})
-                            logging.getLogger(__name__).error("text integrity: %s", e)
-                    await ws.send_json({"event": "utterance_done", "chunks": chunk_meta, "total_audio_sec": round(total_samples/float(settings.sample_rate),4), "stream_mode": mode})
+                        except Exception:
+                            await ws.send_json(
+                                {"event": "error", "detail": "text integrity check failed"}
+                            )
+                            logging.getLogger(__name__).error("text integrity check failed")
+                    if not skip_control:
+                        await ws.send_json({"event": "utterance_done", "chunks": chunk_meta, "total_audio_sec": round(total_samples/float(settings.sample_rate),4), "stream_mode": mode})
                 elif action == "flush":
                     await ws.send_json({"event": "flushed"})
                     await ws.close()
@@ -1835,11 +2400,10 @@ def create_app(
                     await ws.send_json({"event": "error", "detail": "unknown action"})
         except WebSocketDisconnect:
             pass
-        except Exception as exc:
-            import traceback; traceback.print_exc()
+        except Exception:
             logging.getLogger(__name__).exception("ws_tts error")
             try:
-                await ws.send_json({"event": "error", "detail": str(exc)})
+                await ws.send_json({"event": "error", "detail": "internal error"})
             except Exception:
                 pass
         finally:
@@ -2212,10 +2776,12 @@ def create_app(
 
     @app.post("/tts/batch")
     async def tts_batch(body: BatchRequest, request: Request) -> JSONResponse:
-        body.texts = [_normalized(text, body.lang) for text in body.texts]
-        validate(body.texts, body.voice_profile, body.max_frames)
+        accent = _check_accent(body.accent)
+        voice_id = _resolve_voice(body.voice_profile, body.voice)
+        body.texts = [_normalized(text, body.lang, accent) for text in body.texts]
+        validate(body.texts, voice_id, body.max_frames)
         try:
-            job = worker.submit(body.texts, body.max_frames, body.voice_profile)
+            job = worker.submit(body.texts, body.max_frames, voice_id)
         except QueueFull as exc:
             raise HTTPException(status_code=503, detail="queue is full") from exc
         audio = await wait_for(job, request)

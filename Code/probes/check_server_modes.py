@@ -18,6 +18,8 @@ from batch.server import (  # noqa: E402
 def main() -> int:
     result: dict[str, object] = {}
     result["default"] = resolve_call_stream_mode() == "sentence"
+    result["sentence_tokens"] = CALL_STREAM_SETTINGS["sentence"]["max_tokens"] == 120
+    result["latency_tokens"] = CALL_STREAM_SETTINGS["latency"]["max_tokens"] == 50
     result["utterance"] = resolve_call_stream_mode("utterance") == "utterance"
     result["latency"] = resolve_call_stream_mode("LATENCY") == "latency"
     try:

@@ -3,3 +3,4 @@ huggingface_hub
 numpy
 indic-numtowords==1.1.0
 num2words>=0.5.13
+cmudict==1.1.3

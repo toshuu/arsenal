@@ -55,8 +55,26 @@ curl -s -X POST http://127.0.0.1:8000/tts \
   -d '{"text":"Hello.","voice_profile":"v44"}' -o out.wav
 ```
 
-No `voice_profile` field: the server uses the reference voice clip on the
-normal path. An unknown id returns 400.
+## Use a reference voice
+
+The `voice` field selects a registered reference WAV. The server uses the normal
+path for it. Set the map at boot:
+
+```bash
+ARSENAL_VOICE_REFS="alba=/app/voices/alba.wav;default=/app/voices/ref.wav"
+```
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/tts \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"Hello.","voice":"alba"}' -o out.wav
+```
+
+`voice_profile` and `voice` can both be sent. The profile wins. The reference
+field is ignored in that case. An unknown id returns 400. `/metrics` lists
+`voice_profiles` and `voice_refs`.
+
+No voice field: the server uses the default reference clip on the normal path.
 
 ## Many voices in live traffic
 

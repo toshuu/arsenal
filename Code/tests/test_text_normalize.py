@@ -6,7 +6,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from batch.text_normalize import SUPPORTED_LANGS, normalize
+from batch.text_normalize import SUPPORTED_LANGS, detect_lang, normalize, resolve_lang
 
 LANGS = list(SUPPORTED_LANGS)
 
@@ -254,3 +254,31 @@ def test_square_footage_uses_transliterated_unit():
     assert normalize("2,000 sq. ft.", "en") == "two thousand स्क्वायर फीट"
     assert normalize("1,00,000 sq ft", "en") == "one lakh स्क्वायर फीट"
     assert normalize("2,000 square feet", "hi") == "दो हज़ार स्क्वायर फीट"
+
+
+def test_detect_lang_majority_devanagari():
+    assert detect_lang("पुणे में 2000 लोग है", "en") == "hi"
+
+
+def test_detect_lang_majority_latin():
+    assert detect_lang("Office in Pune 2000", "hi") == "en"
+
+
+def test_detect_lang_uses_default_for_devanagari():
+    assert detect_lang("पुणे में काम", "mr") == "mr"
+
+
+def test_detect_lang_tie_uses_default():
+    assert detect_lang("पुणे office", "mr") == "mr"
+
+
+def test_detect_lang_other_scripts():
+    assert detect_lang("வணிக சென்னை office", "en") == "ta"
+
+
+def test_resolve_lang_manual_override():
+    text = "पुणे में Mr. Sharma आया"
+    assert resolve_lang(text, "en", "en") == "en"
+    assert resolve_lang(text, "hi", "en") == "hi"
+    assert resolve_lang(text, None, "en") == "hi"
+    assert resolve_lang("1234", None, "en") == "en"

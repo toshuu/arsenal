@@ -1,0 +1,108 @@
+why is there no gain in L4 compared to T4 !!
+
+Because the GPU is not what you are waiting for. Both cards wait on the same CPU path.
+
+Evidence
+
+Latency grows ~1 ms per row on both T4 and L4. GPU compute would not scale that cleanly.
+L4 GPU utilisation is 3-7% in the single run, and ~20% even in the split run. It is mostly idle.
+L4 power is 36 W of its 72 W cap.
+T4 improved from 290 to 255 ms at B=256 through CPU-side fixes only (tokenizer, callbacks). The GPU was unchanged.
+The split run cut L4 B=512 from 350 to 234 ms by spreading CPU work across processes. The GPU was unchanged there too.
+
+Where the time goes (per request)
+
+Receive the WebSocket message, normalize, tokenize.
+Queue and batch formation wait.
+GPU generate (small share).
+Convert frames, send binary and JSON messages.
+All of it runs on one Python event loop with one GIL, with similar CPU quota on both machines.
+
+Why L4 can't pull ahead
+
+If GPU time is only ~20-30% of the total, a 1.8× faster GPU saves ~10-15%. The remaining ~70% is identical on both.
+The 1300-1400 MHz sustained clock (vs T4's 700-765 MHz) is real but invisible at this scale.
+
+One thing not yet proven
+
+I have not seen GPU step time per batch for T4 vs L4. Log it. If L4 is ~1.8× faster there but p95 is the same, this explanation is confirmed.
+
+Where L4 will show its gain
+
+Once the CPU path is spread out (split front-ends, tail fix), the GPU becomes the limit. L4 then pulls ahead.
+Until then, T4 is the cheaper unit per call.
+
+so how to have more B , or lower latency ?
+
+Cut CPU and protocol work per row. The GPU is idle, so that is where the gain is.
+
+Ranked actions
+
+#	Action	Helps	Est. gain	Effort
+1	Split front-ends plus 1 shared GPU worker (already 350 → 234 ms at B=512)	B and latency	Biggest	Done, needs tail fix
+2	Fix tail: late rows must not wait behind a full batch	worst p95	1582 ms → hopefully <400 ms	Medium
+3	First frame immediately, then one blob for the rest (24 sends → 2)	B and latency	Large	Small
+4	Drop chunk_start and utterance_done for first-only clients	B	Medium	Small
+5	Give serving real CPU (16+ cores, not 8)	B	Medium	Config
+6	Cache or precompute normalization and tokenization (repeated phrases, greetings)	latency	Small to medium	Small
+7	uvloop, fewer JSON fields, binary headers	B	Small	Small
+8	2 GPU workers (2 model copies)	tail, B	Medium	Medium
+9	Quantization / TRT	GPU time only	Only after 1-8	Large
+10	Rust or native serving	event loop and GIL	Last resort	Very large
+
+Order to do
+
+Items 3 and 4 first (small, safe).
+Item 2 (tail).
+Re-run the split at B=512, then 768.
+Add item 8 if the GPU passes ~60% utilisation.
+Do 9 and 10 only if the CPU path stops being the limit.
+
+Rule of thumb
+
+Each row costs about 1 ms of CPU path.
+Halving per-row work gives roughly 2× B at the same latency.
+
+Cheapest scaling today
+
+More containers at B=256. Latency stays fixed and it needs no new code.
+
+Measure after each change
+
+Median and worst p95.
+send_to_recv_p95.
+GPU step time per batch (not yet logged, add it).
+GPU utilisation.
+
+this was for L4 or T4.
+
+and if it was about L4 , then what do u suggest for T4.
+
+and do you think T4 and L4 would be same in the end  in this case ?
+
+Which GPU: the ranked list applies to both. The bottleneck is CPU/protocol, which is the same on T4 and L4. Measured data: split run (234 ms) was L4; the 288/256 sweep was T4.
+
+T4 suggestion
+
+#	Action	Note
+1	Items 3, 4 (blob, drop control JSON)	Same gain as L4
+2	Item 5: more CPU	Biggest cheap win
+3	Tail fix	Same
+4	Split front-ends + 1 GPU worker	Try it, never tested on T4
+5	Skip 2 model copies	T4 has 16 GB and a weaker GPU, so it saturates sooner
+6	Quantization/TRT	More useful on T4 than L4
+
+Will T4 and L4 end up the same? No. They match now, then diverge.
+
+Stage	T4	L4
+Now (CPU-bound)	256-288	256-288
+After CPU fixes	Limit rises, GPU hits ~100% first	Limit rises further
+GPU-bound	Lower ceiling	~1.8x T4 (estimate)
+Why T4 hits the wall first: its GPU is ~1.8x slower, so it saturates at a lower B.
+My estimate: T4 maybe ~400-512, L4 ~700-1000 after fixes. Not measured.
+Check: log GPU utilisation and step time. When T4 hits ~90%+ and L4 stays low, the gap appears.
+
+Business view
+
+Until you pass ~288, T4 is cheaper per call (same B, lower price).
+L4 only pays off after the CPU fixes, if its price is under ~1.8x T4.
