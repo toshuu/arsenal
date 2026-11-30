@@ -1,17 +1,17 @@
 {
   "schema": "stageset-report/1",
-  "generated_at": "2026-11-23T10:52:17Z",
+  "generated_at": "2026-11-30T21:55:01Z",
   "project": {
     "name": "Arsenal",
     "repo": "toshuu/arsenal",
     "branch": "main"
   },
   "totals": {
-    "skeletons": 28,
-    "done": 24,
+    "skeletons": 31,
+    "done": 27,
     "waiting": 3,
     "draft": 1,
-    "sessions": 141,
+    "sessions": 217,
     "runs": 31,
     "runs_active": 1,
     "results": 5
@@ -76,8 +76,8 @@
       "path": "Skeletons/Code/batch/server.py",
       "title": "Implementation: HTTP serving layer",
       "status": "DONE",
-      "spec_revision": 12,
-      "implemented_revision": 12,
+      "spec_revision": 16,
+      "implemented_revision": 16,
       "phase": "done"
     },
     {
@@ -88,6 +88,24 @@
       "spec_revision": 1,
       "implemented_revision": 0,
       "phase": "draft"
+    },
+    {
+      "id": "text_normalize",
+      "path": "Skeletons/Code/batch/text_normalize.py",
+      "title": "text_normalize.py",
+      "status": "DONE",
+      "spec_revision": 2,
+      "implemented_revision": 2,
+      "phase": "done"
+    },
+    {
+      "id": "normalize",
+      "path": "Skeletons/Code/batch/transliteration/normalize.py",
+      "title": "transliteration/normalize.py",
+      "status": "DONE",
+      "spec_revision": 1,
+      "implemented_revision": 1,
+      "phase": "done"
     },
     {
       "id": "bench_batch_server",
@@ -237,6 +255,15 @@
       "id": "probe_prefill_random",
       "path": "Skeletons/Probes/probe_prefill_random.md",
       "title": "Probe: randomized prefill lever probe",
+      "status": "DONE",
+      "spec_revision": 1,
+      "implemented_revision": 1,
+      "phase": "done"
+    },
+    {
+      "id": "probe_translit_accent_policy",
+      "path": "Skeletons/Probes/probe_translit_accent_policy.md",
+      "title": "Probe: Accent selection policy",
       "status": "DONE",
       "spec_revision": 1,
       "implemented_revision": 1,
@@ -1754,6 +1781,46 @@
       "status": "SKELETONIZED"
     },
     {
+      "path": "Ideas/IDEA-0009-text-normalization.md",
+      "title": "Rule-based text normalization before TTS",
+      "status": "IMPLEMENTED"
+    },
+    {
+      "path": "Ideas/IDEA-0010-held-generation-path-fixes.md",
+      "title": "Held generation-path fixes - chunk context and max tokens",
+      "status": "DISCOVERY"
+    },
+    {
+      "path": "Ideas/IDEA-0011-transliteration-modes-sandbox.md",
+      "title": "Opt-in transliteration modes - sandbox follows the Claude plan",
+      "status": "DISCOVERY"
+    },
+    {
+      "path": "Ideas/IDEA-0012-auto-language-detection.md",
+      "title": "Majority language detection with manual API override",
+      "status": "IMPLEMENTED"
+    },
+    {
+      "path": "Ideas/IDEA-0013-accent-selection-policy.md",
+      "title": "Accent selection policy - indic-lite always on",
+      "status": "IMPLEMENTED"
+    },
+    {
+      "path": "Ideas/IDEA-0014-per-request-voice-options.md",
+      "title": "Per-request voice reference and profile selection",
+      "status": "IMPLEMENTED"
+    },
+    {
+      "path": "Ideas/IDEA-0015-serving-defaults-sentence-120.md",
+      "title": "Serving defaults - sentence mode with 120 tokens",
+      "status": "IMPLEMENTED"
+    },
+    {
+      "path": "Ideas/IDEA-0016-suggested-production-settings.md",
+      "title": "Suggested production settings for AI voice calling",
+      "status": "DECIDED"
+    },
+    {
       "path": "Ideas/_index.md",
       "title": "Ideas index",
       "status": null
@@ -2620,9 +2687,485 @@
       "date": "2026-11-23T16:25:00+05:30",
       "type": "push",
       "summary": "Push latency onset fix, dual-GPU sweeps, and final conditioned gate table to origin/main as e499dc2."
+    },
+    {
+      "id": "20261126-071925-CODING",
+      "date": "2026-11-26T07:19:25+00:00",
+      "type": "coding",
+      "summary": "Add CPU text normalization before the TTS chunker and wire it to HTTP and WebSocket."
+    },
+    {
+      "id": "20261126-072836-CODING",
+      "date": "2026-11-26T07:28:36+00:00",
+      "type": "coding",
+      "summary": "Fix 5 supervisor-reported normalizer bugs and add regression tests."
+    },
+    {
+      "id": "20261126-074612-CODING",
+      "date": "2026-11-26T07:46:12+00:00",
+      "type": "coding",
+      "summary": "Apply all owner policy decisions and re-run the corrected pair file."
+    },
+    {
+      "id": "20261126-083218-CODING",
+      "date": "2026-11-26T08:32:18+00:00",
+      "type": "coding",
+      "summary": "Check CPU voice output, fix Hindi am/pm speech form, and regenerate two WAVs."
+    },
+    {
+      "id": "20261126-083818-CODING",
+      "date": "2026-11-26T08:38:18+00:00",
+      "type": "coding",
+      "summary": "Fix Hindi OTP pronunciation with Devanagari acronym letters and regenerate the mixed WAV."
+    },
+    {
+      "id": "20261126-084145-PROBE",
+      "date": "2026-11-26T08:41:45+00:00",
+      "type": "probe",
+      "summary": "Generate CPU WAVs with 3 s and 4 s slices of the new reference clip."
+    },
+    {
+      "id": "20261126-084420-CODING",
+      "date": "2026-11-26T08:44:20+00:00",
+      "type": "coding",
+      "summary": "Fix the 3 s reference CPU WAV that cut off in the middle of OTP."
+    },
+    {
+      "id": "20261126-084820-PROBE",
+      "date": "2026-11-26T08:48:20+00:00",
+      "type": "probe",
+      "summary": "Generate Saurabh text WAVs with 3 s, 4 s, and full reference duration."
+    },
+    {
+      "id": "20261126-085147-CODING",
+      "date": "2026-11-26T08:51:47+00:00",
+      "type": "coding",
+      "summary": "Regenerate Saurabh WAVs with revised comma punctuation."
+    },
+    {
+      "id": "20261126-085636-CODING",
+      "date": "2026-11-26T08:56:36+00:00",
+      "type": "coding",
+      "summary": "Generate Saurabh WAVs with English words transliterated into Devanagari."
+    },
+    {
+      "id": "20261126-090309-CODING",
+      "date": "2026-11-26T09:03:09+00:00",
+      "type": "coding",
+      "summary": "Revert Devanagari transliteration and regenerate with the new reference URL."
+    },
+    {
+      "id": "20261126-091119-CODING",
+      "date": "2026-11-26T09:11:19+00:00",
+      "type": "coding",
+      "summary": "Generate Saurabh WAVs with 3 s, 4 s, and 8 s slices of multi-speaker (7).wav."
+    },
+    {
+      "id": "20261126-091455-CODING",
+      "date": "2026-11-26T09:14:55+00:00",
+      "type": "coding",
+      "summary": "Generate 1 s, 2 s, and 3 s reference versions from multi-speaker (7).wav with revised text."
+    },
+    {
+      "id": "20261126-092052-PROBE",
+      "date": "2026-11-26T09:20:52+00:00",
+      "type": "probe",
+      "summary": "Identify the high-quality first second in the 1 s reference variant."
+    },
+    {
+      "id": "20261126-092826-CODING",
+      "date": "2026-11-26T09:28:26+00:00",
+      "type": "coding",
+      "summary": "Generate Saurabh Hinglish WAVs with 1 s, 2 s, and 3 s reference from multi-speaker (7).wav."
+    },
+    {
+      "id": "20261126-142251-CODING",
+      "date": "2026-11-26T14:22:51+00:00",
+      "type": "coding",
+      "summary": "Add square-footage normalization to the base normalizer."
+    },
+    {
+      "id": "20261126-142546-IDEATION",
+      "date": "2026-11-26T14:25:46+00:00",
+      "type": "ideation",
+      "summary": "Document held chunk-context and max-token fixes without implementing them."
+    },
+    {
+      "id": "20261126-151618-IDEATION",
+      "date": "2026-11-26T15:16:18+00:00",
+      "type": "ideation",
+      "summary": "Build and verify opt-in transliteration modes in a separate sandbox."
+    },
+    {
+      "id": "20261126-151811-PUSH",
+      "date": "2026-11-26T15:18:11+00:00",
+      "type": "push",
+      "summary": "Push text normalization, run reports, and transliteration sandbox plan to origin/main."
+    },
+    {
+      "id": "20261126-214054-MAINTENANCE",
+      "date": "2026-11-26T21:40:54+05:30",
+      "type": "maintenance",
+      "summary": "Open the text-only transliteration demo for owner testing."
+    },
+    {
+      "id": "20261126-215104-MAINTENANCE",
+      "date": "2026-11-26T21:51:04+05:30",
+      "type": "maintenance",
+      "summary": "Add Mumbai and Yavatmal to the transliteration lite map."
+    },
+    {
+      "id": "20261126-215744-MAINTENANCE",
+      "date": "2026-11-26T21:57:44+05:30",
+      "type": "maintenance",
+      "summary": "Add 20 clickable indic-lite examples to the transliteration demo."
+    },
+    {
+      "id": "20261126-220133-MAINTENANCE",
+      "date": "2026-11-26T22:01:33+05:30",
+      "type": "maintenance",
+      "summary": "Add Nagpur and remove low-confidence IndicXlit fill entries."
+    },
+    {
+      "id": "20261126-220556-IDEATION",
+      "date": "2026-11-26T22:05:56+05:30",
+      "type": "ideation",
+      "summary": "Align transliteration sandbox with the written Claude plan."
+    },
+    {
+      "id": "20261126-223426-MAINTENANCE",
+      "date": "2026-11-26T22:34:26+05:30",
+      "type": "maintenance",
+      "summary": "Replace demo examples with English-to-Hindi indic-lite cases."
+    },
+    {
+      "id": "20261126-224323-MAINTENANCE",
+      "date": "2026-11-26T22:43:23+05:30",
+      "type": "maintenance",
+      "summary": "Replace demo examples with 20 new English sentences using unused names."
+    },
+    {
+      "id": "20261126-225036-MAINTENANCE",
+      "date": "2026-11-26T22:50:36+05:30",
+      "type": "maintenance",
+      "summary": "Replace demo examples with 20 new English sentences with no place names."
+    },
+    {
+      "id": "20261126-225403-MAINTENANCE",
+      "date": "2026-11-26T22:54:03+05:30",
+      "type": "maintenance",
+      "summary": "Replace demo examples with 20 common-term English sentences, no places or names."
+    },
+    {
+      "id": "20261126-230020-CODING",
+      "date": "2026-11-26T23:00:20+05:30",
+      "type": "coding",
+      "summary": "Generate four TTS WAVs from the owner mixed-language text with 4 s reference."
+    },
+    {
+      "id": "20261126-230428-CODING",
+      "date": "2026-11-26T23:04:28+05:30",
+      "type": "coding",
+      "summary": "Generate four real-estate WAVs with Indus TTS only."
+    },
+    {
+      "id": "20261126-233137-CODING",
+      "date": "2026-11-26T23:31:37+05:30",
+      "type": "coding",
+      "summary": "Blind accent reference test for Arsenal English."
+    },
+    {
+      "id": "20261129-101500-CODING",
+      "date": "2026-11-29T10:15:00+05:30",
+      "type": "coding",
+      "summary": "Add indian-accent mode and test TTS settings with 4 s voice clips."
+    },
+    {
+      "id": "20261129-112921-CODING",
+      "date": "2026-11-29T11:29:21+05:30",
+      "type": "coding",
+      "summary": "Fix hybrid mode so it transliterates all English words with safe spellings."
+    },
+    {
+      "id": "20261129-113500-MAINTENANCE",
+      "date": "2026-11-29T11:35:00+05:30",
+      "type": "maintenance",
+      "summary": "Serve the transliteration demo through a Cloudflare quick tunnel."
+    },
+    {
+      "id": "20261129-113930-CODING",
+      "date": "2026-11-29T11:39:30+05:30",
+      "type": "coding",
+      "summary": "Limit hybrid mode to accent-critical words and keep safe English phrases."
+    },
+    {
+      "id": "20261129-114746-CODING",
+      "date": "2026-11-29T11:47:46+05:30",
+      "type": "coding",
+      "summary": "Keep most English in hybrid and change only accent-critical words."
+    },
+    {
+      "id": "20261129-115350-CODING",
+      "date": "2026-11-29T11:53:50+05:30",
+      "type": "coding",
+      "summary": "Generate hybrid-accent TTS WAVs with 4 s 1ket and 11mo voices."
+    },
+    {
+      "id": "20261129-120057-CODING",
+      "date": "2026-11-29T12:00:57+05:30",
+      "type": "coding",
+      "summary": "Make hybrid transliteration slightly more aggressive and regenerate both WAVs."
+    },
+    {
+      "id": "20261129-120920-CODING",
+      "date": "2026-11-29T12:09:20+05:30",
+      "type": "coding",
+      "summary": "Keep English phrases in hybrid and transliterate isolated English words."
+    },
+    {
+      "id": "20261129-121509-CODING",
+      "date": "2026-11-29T12:15:09+05:30",
+      "type": "coding",
+      "summary": "Remove the repeated final sentence from both hybrid TTS WAVs."
+    },
+    {
+      "id": "20261129-123230-CODING",
+      "date": "2026-11-29T12:32:30+05:30",
+      "type": "coding",
+      "summary": "Make hybrid TTS deterministic and document the phrase-repeat bug and mitigation."
+    },
+    {
+      "id": "20261129-123915-CODING",
+      "date": "2026-11-29T12:39:15+05:30",
+      "type": "coding",
+      "summary": "Generate the hybrid WAV with the g_excited_009 reference voice."
+    },
+    {
+      "id": "20261129-124639-CODING",
+      "date": "2026-11-29T12:46:39+05:30",
+      "type": "coding",
+      "summary": "Generate the hybrid WAV with the 12sat voice at 8 s conditioning."
+    },
+    {
+      "id": "20261129-125006-CODING",
+      "date": "2026-11-29T12:50:06+05:30",
+      "type": "coding",
+      "summary": "Generate the hybrid WAV with the 9sat voice at 8 s conditioning."
+    },
+    {
+      "id": "20261129-125308-CODING",
+      "date": "2026-11-29T12:53:08+05:30",
+      "type": "coding",
+      "summary": "Remove the pause after Kharadi in the 9sat hybrid WAV."
+    },
+    {
+      "id": "20261129-234109-CODING",
+      "date": "2026-11-29T23:41:09+05:30",
+      "type": "coding",
+      "summary": "Add majority language detection on raw input with a manual lang override."
+    },
+    {
+      "id": "20261129-234109-IDEATION",
+      "date": "2026-11-29T23:41:09+05:30",
+      "type": "ideation",
+      "summary": "Plan majority language detection on raw input with a manual API override."
+    },
+    {
+      "id": "20261129-234109-MAINTENANCE",
+      "date": "2026-11-29T23:41:09+05:30",
+      "type": "maintenance",
+      "summary": "Restart the transliteration web experiment on a Cloudflare quick tunnel."
+    },
+    {
+      "id": "20261129-235610-IDEATION",
+      "date": "2026-11-29T23:56:10+05:30",
+      "type": "ideation",
+      "summary": "Define and implement the accent selection policy with indic-lite always on."
+    },
+    {
+      "id": "20261129-235900-CODING",
+      "date": "2026-11-29T23:59:00+05:30",
+      "type": "coding",
+      "summary": "Wire accent selection and compulsory indic-lite into the production server."
+    },
+    {
+      "id": "20261129-235900-IDEATION",
+      "date": "2026-11-29T23:59:00+05:30",
+      "type": "ideation",
+      "summary": "Approve accent selection and compulsory indic-lite in the production server."
+    },
+    {
+      "id": "20261130-004500-CODING",
+      "date": "2026-11-30T00:45:00+05:30",
+      "type": "coding",
+      "summary": "Add per-request voice reference and profile selection to the serving layer."
+    },
+    {
+      "id": "20261130-004500-IDEATION",
+      "date": "2026-11-30T00:45:00+05:30",
+      "type": "ideation",
+      "summary": "Plan per-request voice reference and conditioned profile selection."
+    },
+    {
+      "id": "20261130-010500-CODING",
+      "date": "2026-11-30T01:05:00+05:30",
+      "type": "coding",
+      "summary": "Set serving defaults to sentence mode, 120 tokens, 4 s reference, no teacher forcing."
+    },
+    {
+      "id": "20261130-012809-MAINTENANCE",
+      "date": "2026-11-30T01:28:09+05:30",
+      "type": "maintenance",
+      "summary": "Deploy current code to Modal T4, test endpoints, run WS TTFA gates, and stop GPU."
+    },
+    {
+      "id": "20261130-015011-MAINTENANCE",
+      "date": "2026-11-30T01:50:11+05:30",
+      "type": "maintenance",
+      "summary": "Probe one 200 ms sentence-tier case with 24 frames and conditioned profile v1 on Modal."
+    },
+    {
+      "id": "20261130-064907-CODING",
+      "date": "2026-11-30T06:49:07+00:00",
+      "type": "coding",
+      "summary": "Pin sentence first chunk to 24 frames, set StageSet formation, and recover the Modal sentence-tier B targets."
+    },
+    {
+      "id": "20261130-132500-CODING",
+      "date": "2026-11-30T13:25:00+05:30",
+      "type": "coding",
+      "summary": "Review the stability audit, implement the approved hardening set, and hold the stable point before deploy."
+    },
+    {
+      "id": "20261130-163600-CODING",
+      "date": "2026-11-30T16:36:00+05:30",
+      "type": "coding",
+      "summary": "Document suggested production settings, measure A10G with them, stop A10G, and record the bottleneck hypothesis."
+    },
+    {
+      "id": "20261130-184500-CODING",
+      "date": "2026-11-30T18:45:00+05:30",
+      "type": "coding",
+      "summary": "Find and fix the T4 WS submit stall, add prep timers and container diagnostics, and record the remaining high-B gap."
+    },
+    {
+      "id": "20261130-190800-CODING",
+      "date": "2026-11-30T19:08:00+05:30",
+      "type": "coding",
+      "summary": "Restore the 30 Nov T4 median p95 at B=256 by caching WebSocket text normalization and add client send timing to the probe."
+    },
+    {
+      "id": "20261130-193200-CODING",
+      "date": "2026-11-30T19:32:00+05:30",
+      "type": "coding",
+      "summary": "Fix the B=256 slow tail by coalescing per-frame event-loop callbacks in the WebSocket handler."
+    },
+    {
+      "id": "20261130-195000-CODING",
+      "date": "2026-11-30T19:50:00+05:30",
+      "type": "coding",
+      "summary": "Confirm Modal L4 availability, sync the L4 probe with current fixes and metrics, and collect a fresh L4 sentence-24 sweep."
+    },
+    {
+      "id": "20261130-212000-CODING",
+      "date": "2026-11-30T21:20:00+05:30",
+      "type": "coding",
+      "summary": "Lift L4 batch caps, send PCM blobs, document why high B still stalls on the event loop, and record verified B=512/768/1024 results."
+    },
+    {
+      "id": "20261130-213500-CODING",
+      "date": "2026-11-30T21:35:00+05:30",
+      "type": "coding",
+      "summary": "Test four uvicorn workers on one GPU, record that it regresses high B, and update the 1024 situation document."
+    },
+    {
+      "id": "20261201-004306-CODING",
+      "date": "2026-12-01T00:43:06+05:30",
+      "type": "coding",
+      "summary": "Build the 2 front-end plus 1 shared GPU worker split, fix IPC message and chunk_done defects, and test on Modal L4."
+    },
+    {
+      "id": "20261201-015328-MAINTENANCE",
+      "date": "2026-12-01T01:53:28+05:30",
+      "type": "maintenance",
+      "summary": "Consolidate the L4 split results, the measured bound, Claude's ranked plan with status, and the remaining actions in one handoff."
+    },
+    {
+      "id": "20261201-015534-MAINTENANCE",
+      "date": "2026-12-01T01:55:34+05:30",
+      "type": "maintenance",
+      "summary": "Add Claude's full-story section to the handoff, with timeline, root causes, the failed uvicorn --workers attempt, the GPU-bound insight, open items, warnings, and the ship-B=512 decision rule. Then st"
+    },
+    {
+      "id": "20261201-020015-MAINTENANCE",
+      "date": "2026-12-01T02:00:15+05:30",
+      "type": "maintenance",
+      "summary": "serve_split is live in an ephemeral modal serve session with two GPU workers ready. Record the smoke-test criteria, the interruption of /health, and the order of next checks."
+    },
+    {
+      "id": "20261201-020928-MAINTENANCE",
+      "date": "2026-12-01T02:09:28+05:30",
+      "type": "maintenance",
+      "summary": "The 3-worker probe made B=768 and B=1024 worse. One L4 caps at B=512 with 2 workers. Record the negative scaling result, the final ceiling, and the serve_split smoke outcome."
+    },
+    {
+      "id": "20261201-021724-MAINTENANCE",
+      "date": "2026-12-01T02:17:24+05:30",
+      "type": "maintenance",
+      "summary": "Profile the GPU first step. Cond and first-generation are 56 ms each at 256 rows. Total batch is 2341 ms, about 97 ms per frame. Next is torch.compile on the flow-LM passes."
+    },
+    {
+      "id": "20261201-022708-MAINTENANCE",
+      "date": "2026-12-01T02:27:08+05:30",
+      "type": "maintenance",
+      "summary": "torch.compile crashes the container in both modes. The formation wait is client send spread, not an idle window. TRT FP16 is the only remaining GPU lever; B=1024 stays unlikely."
+    },
+    {
+      "id": "20261201-023729-MAINTENANCE",
+      "date": "2026-12-01T02:37:29+05:30",
+      "type": "maintenance",
+      "summary": "Record Claude's quantization-first order (FP8 on L4), the matmul-vs-overhead decision rule, and the new torch.profiler instrumentation. One profiled B=512 batch is queued."
+    },
+    {
+      "id": "20261201-025600-MAINTENANCE",
+      "date": "2026-12-01T02:56:00+05:30",
+      "type": "maintenance",
+      "summary": "Pin a START HERE block at the top of the handoff with the verified B=512 state, the 73% matmul profile, the FP8 decision, exact next steps, commands, and hazards, so the direction cannot drift."
+    },
+    {
+      "id": "20261201-031143-MAINTENANCE",
+      "date": "2026-12-01T03:11:43+05:30",
+      "type": "maintenance",
+      "summary": "FP8 prep is implemented and tested on L4, but torchao dynamic activation quantization crashes on the model's zero-size conditioning tensor. Record the failure, the FP16 fallback numbers, and the order"
+    },
+    {
+      "id": "20261201-031400-MAINTENANCE",
+      "date": "2026-12-01T03:14:00+05:30",
+      "type": "maintenance",
+      "summary": "Write the plan for the 2026-12-01 morning session. FP8 conversion works; add a zero-size guard around the quantized linears, rerun B=512, compare stage_ms, gate audio, then B=768 worst. No code change"
     }
   ],
   "commits": [
+    {
+      "sha": "aedc5be",
+      "date": "2026-11-30T21:53:27+00:00",
+      "subject": "L4 split serving: hold burst B=512 under 200 ms"
+    },
+    {
+      "sha": "fd0667b",
+      "date": "2026-11-26T15:18:41+00:00",
+      "subject": "StageSet: record push of normalization and sandbox plan"
+    },
+    {
+      "sha": "5ea66cb",
+      "date": "2026-11-26T15:17:55+00:00",
+      "subject": "StageSet: add text normalization and transliteration sandbox plan"
+    },
+    {
+      "sha": "226e456",
+      "date": "2026-11-23T10:52:17+00:00",
+      "subject": "StageSet: record push of latency onset fix and final gates"
+    },
     {
       "sha": "e499dc2",
       "date": "2026-11-23T10:52:03+00:00",
@@ -2802,26 +3345,6 @@
       "sha": "897ca11",
       "date": "2026-11-19T15:21:00+00:00",
       "subject": "Fix HTTP load latency with chunk scheduling and per-row voices"
-    },
-    {
-      "sha": "19c9764",
-      "date": "2026-11-19T15:04:38+00:00",
-      "subject": "StageSet: record stream backpressure push"
-    },
-    {
-      "sha": "753ef95",
-      "date": "2026-11-19T15:04:38+00:00",
-      "subject": "Bound stream queue and add slow-reader probe"
-    },
-    {
-      "sha": "c9576c5",
-      "date": "2026-11-19T15:03:47+00:00",
-      "subject": "StageSet: record long-text validation push"
-    },
-    {
-      "sha": "3ab3fee",
-      "date": "2026-11-19T15:03:47+00:00",
-      "subject": "Probe long-text edges, HTTP profile path, and chunk joins"
     }
   ]
 }
