@@ -299,3 +299,976 @@ Use one row per fact. Link the run report that proves the fact. Add a new row wh
 | FACT-0284 | 2026-12-01 | The 43.7 ms formation wait at B=512 is the client send spread: `send_spread` was 39.2 ms and `send_to_recv` 0.32 ms. The collector already breaks as soon as the batch reaches the 256-row limit, so shortening the window cannot remove this wait. Only a faster client send or a known burst size can. | Project | CURRENT | `.stageset/runs/20261201-022708-RUN.md` |
 | FACT-0285 | 2026-12-01 | `torch.profiler` on the first B=512 batch (256 rows) shows the flow-LM step is matmul-heavy. Self CUDA time: `aten::mm` 17.455 ms (28.9%), gemvx 14.154 ms (23.4%), `aten::addmm` 7.283 ms (12.1%), smaller gemvx 5.318 ms (8.8%). Matmul family total 44.2 ms of about 60 ms CUDA time, about 73%. Convolutions about 17%, elementwise about 21% overlapping, attention about 5%. Claude's rule selects FP8 quantization. The profiled row had 256 client errors from the slowed first batch; median p95 was 200.57 ms. Report `.stageset/runs/20261201-025319-RUN.md`. | Project | CURRENT | `.stageset/runs/20261201-025319-RUN.md` |
 | FACT-0286 | 2026-12-01 | FP8 on `flow_lm` via torchao is blocked by the zero-size conditioning path. The image torchao lacks the legacy `float8_dynamic_activation_float8_weight` import; the config-class fallback `Float8DynamicActivationFloat8WeightConfig` imports and quantizes, but the worker dies in prewarm with `IndexError: amax(): Expected reduction dim 1 to have non-zero size` in `_choose_scale_float8`, from the `empty_tokens` tensor of shape `[B, 0]`. The FP16 fallback run gave 200.01 / 201.88 ms with 0 errors. Report `.stageset/runs/20261201-030838-RUN.md`. | Project | CURRENT | `.stageset/runs/20261201-030838-RUN.md` |
+| FACT-0287 | 2026-12-01 | The container probe image now installs torchao 0.18.0. It keeps `nn.Linear` and replaces the weight with a `Float8Tensor`. It is not `Float8Linear` and not `LinearActivationQuantizedTensor`. A zero-size guard must wrap every linear-like module and must delegate `bias` and other attributes to the inner module. Keep `input_linear` and `out_eos` in FP16. With this guard, the FP8 B=512 run reached the gate with `wrapped=52` and 0 errors. Report `.stageset/runs/20261201-210331-RUN.md`. | Project | CURRENT | `.stageset/runs/20261201-210331-RUN.md` |
+| FACT-0288 | 2026-12-01 | FP8 on `flow_lm` is slower than FP16 at B=512 on one L4. FP8 gave median p95 264.20 ms and worst p95 274.68 ms, 0 errors, full 256-row batches per worker. FP16 gave 195.75 / 197.23 ms (FACT-0273) and 200.01 / 201.88 ms (FACT-0286). FP8 `stage_ms` p50 was cond 100.15 ms, first 79.63 ms, total 3126.21 ms against FP16 56.2, 55.9, and 2341 ms. FP8 is about 30% slower. Decision: drop FP8 and ship B=512. Report `.stageset/runs/20261201-210331-RUN.md`. | Project | CURRENT | `.stageset/runs/20261201-210331-RUN.md` |
+| FACT-0289 | 2026-12-01 | A T4 probe with `cpu=40` did not schedule for more than 5 minutes (no container, no logs). The same split probe with `cpu=8` scheduled in seconds. The T4 container reported `cpus=24` and a 24-CPU cgroup quota. The existing `direct_bench` function with default CPU also scheduled in seconds at the same time, so T4 capacity was present. Use `cpu<=24` for T4 probes. Report `.stageset/runs/20261201-213204-RUN.md`. | Project | CURRENT | `.stageset/runs/20261201-213204-RUN.md` |
+| FACT-0290 | 2026-12-01 | T4 split (4 front-ends, 2 GPU workers, frame group 4, 500 ms cap, fast formation, no control) at B=512 gave median p95 289.19 ms and p95 290.99 ms, 0 errors, full 256-row batches per worker, VRAM peak 2671 MB. This meets both gates and beats T4 single-process B=512 (351.94 / 354.28 ms, FACT-0259). B=640 gave median 354.57 ms and p95 4210.61 ms (one 3.84 s batch wait); B=768 gave 425.54 / 590.99 ms; both with 0 errors and 320/384-row batches. Report `.stageset/runs/20261201-213204-RUN.md`. | Project | CURRENT | `.stageset/runs/20261201-213204-RUN.md` |
+| FACT-0291 | 2026-12-01 | The T4 split ceiling under the 300/400 ms gate is B=512. B=640 and B=768 fail. T4 at B=512 is about 1.47x slower than L4 at B=512 (195.75 / 197.23 ms, FACT-0273). Do not port the split design to T4 to raise B. Close the T4 higher-B direction. If more throughput is needed, scale L4 containers at B=512. Report `.stageset/runs/20261201-213204-RUN.md`. | Project | CURRENT | `.stageset/runs/20261201-213204-RUN.md` |
+| FACT-0292 | 2026-12-01 | T4 standalone probe at B=64 (profile v1, seq_len 97, state cache 145.5 MB): `cond` wall p50 31.347 ms, `first` wall p50 42.812 ms, wall total 74.159 ms. GPU kernel busy for `cond` plus `first` is about 31.49 ms after the two inclusive `record_function` rows are removed. Gap estimate is 57.5% at B=64. This is a probe estimate, not the full worker path. The probe VRAM was 5250 MB with the profiler on, and B=256 hit OOM in the probe. Report `.stageset/runs/20261201-224736-RUN.md`. | Project | CURRENT | `.stageset/runs/20261201-224736-RUN.md` |
+| FACT-0293 | 2026-12-01 | CUDA graph capture of the `cond` block at B=64 on a T4 fails with `AcceleratorError: cudaErrorStreamCaptureInvalidated`. The message does not name the first failing op. The probe caught the error and stopped. Report `.stageset/runs/20261201-224736-RUN.md`. | Project | CURRENT | `.stageset/runs/20261201-224736-RUN.md` |
+| FACT-0294 | 2026-12-01 | CUDA graph capture of the `cond` block at B=64 on a T4 fails inside `complete_kv`, `pocket_tts/modules/attention.py:12`: `not torch.all(offset == offset.view(-1)[0])`. The bool conversion is a device-to-host sync. The driver reports `CUDA_ERROR_STREAM_CAPTURE_UNSUPPORTED` from `cuStreamSynchronize`. The op is `aten::_local_scalar_dense`. Line 14 also calls `.item()`, and lines 15-16 use the resulting Python int for dynamic KV-cache slicing. Capture needs a model-side change to a fixed cache with a tensor offset and mask. Report `.stageset/runs/20261201-225334-RUN.md`. | Project | CURRENT | `.stageset/runs/20261201-225334-RUN.md` |
+| FACT-0295 | 2026-12-01 | Keeping the zero-size `conditioner(empty_tokens)` and `torch.cat` eager, then capturing only `flow_lm._sample_next_latent` with `capture_error_mode="relaxed"`, still fails with `cudaErrorStreamCaptureInvalidated`. Relaxed mode does not name the op. A static scan of `complete_kv` and a rerun with `CUDA_LAUNCH_BLOCKING=1` name it: `attention.py:12`, `cuStreamSynchronize`. Report `.stageset/runs/20261201-225334-RUN.md`. | Project | CURRENT | `.stageset/runs/20261201-225334-RUN.md` |
+| FACT-0296 | 2026-12-01 | The 22:47 T4 gap probe did not use `torch.no_grad()`, but serving does. With no_grad at B=64, `cond` wall p50 is 14.75 ms, not 31.347 ms, and `first` is 19.26 ms, not 42.812 ms. The 57.5% gap estimate in FACT-0292 is invalid; it included autograd overhead that serving does not pay. Report `.stageset/runs/20261201-231137-RUN.md`. | Project | CURRENT | `.stageset/runs/20261201-231137-RUN.md` |
+| FACT-0297 | 2026-12-01 | A probe-only monkeypatch of `complete_kv` that uses a CPU int offset (flow_lm only, original path as fallback for mimi) is output-exact: cond, first latent, first audio, and mel distance are all 0.0; all six flow_lm layers share one offset (error 0, row spread 0). At B=64 it saves 0.551 ms on cond (3.7%) and 0.515 ms on first (2.7%), 1.066 ms total (3.1%). This is below the 5% gate. Stop the CUDA graph direction; do not redesign the cache. The next host sync if capture were tried is `attention.py:110`, `bool((pad > 0).any())`. Report `.stageset/runs/20261201-231137-RUN.md`. | Project | CURRENT | `.stageset/runs/20261201-231137-RUN.md` |
+| FACT-0298 | 2026-12-01 | TensorRT is available on the Modal T4. The probe image with `torch-tensorrt==2.15.0` reports torch 2.15.0+cu132, CUDA 13.2, TRT 11.4.0.106, capability 7.5. A trivial engine builds with `ir="dynamo"` and matches eager exactly (max_abs 0.0). Report `.stageset/runs/20261201-233105-RUN.md`. | Project | CURRENT | `.stageset/runs/20261201-233105-RUN.md` |
+| FACT-0299 | 2026-12-01 | At B=192 on T4, the stateless flow decoder (`flow_net`, lsd, 2 time conds, sampler steps 1) compiles with torch_tensorrt `ir="dynamo"`. Isolated per call: eager 2.5488 ms, TRT 2.7954 ms (9.7% slower). Full `cond` block: eager 37.961 ms, TRT 36.659 ms (1.302 ms faster, 3.4%). FP16 TRT vs FP32 eager flow decoder: max abs 0.039, mean abs 0.004. The 3.4% block gain is below the 15% gate. The stateful transformer is not compiled. Report `.stageset/runs/20261201-233105-RUN.md`. | Project | CURRENT | `.stageset/runs/20261201-233105-RUN.md` |
+| FACT-0300 | 2026-12-01 | Fresh single-process T4 WS gate sweep (`ws_gate_probe`, sentence, 24 frames, profile v1, formation fast, no-control), 0 errors, median/worst p95 in ms: B=64 61.1/63.6, 80 68.4/70.2, 96 80.7/1088.3, 128 99.5/99.9, 160 124.1/127.1, 192 142.0/142.6, 224 158.4/160.8, 256 187.5/895.0, 288 209.7/1012.2, 320 232.0/1259.5, 384 272.0/276.1, 448 312.0/648.3. B=512 was aborted. Max B by median p95: 100/120 ms 128, 150 ms 192, 180 ms 224, 200 ms 256, 220 ms 288, 250 ms 320, 280/300 ms 384, 320/350 ms 448, 360 ms 512 (prior FACT-0259 351.94/354.28). Worst p95 stalls at B=96 and B=256-448 from batch splits. **This is single T4 (one uvicorn, one BatchWorker), not the split T4.** Split T4 B=512 is 289.19/290.99 ms (FACT-0290), so this table is a lower bound for split T4. Report `.stageset/runs/20261201-235325-RUN.md`. | Project | CURRENT | `.stageset/runs/20261201-235325-RUN.md` |
+| FACT-0301 | 2026-12-02 | The split T4 is deployed as a real API on app `arsenal-tts-t4` (state `deployed`, 0 tasks, no containers). New `serve_split` in `Code/deploy/modal_app.py` mirrors the L4 layout: 2 GPU workers, 4 uvicorn front-ends, one T4, port 8081, `cpu=8`, `min_containers=0`, `max_containers=1`, `scaledown_window=1200`. URL `https://tushar-ps2--arsenal-tts-t4-serve-split.us-east.modal.run`. Existing `serve` asgi URL is `https://tushar-ps2--arsenal-tts-t4-serve.us-east.modal.run`. `modal deploy` took 4.126 s with the cached image and used no GPU. Split endpoint is WebSocket-only; `POST /tts` returns 500 (FACT-0279). First request after idle cold-starts; warm for 20 minutes after a request. Report `.stageset/runs/20261202-000437-RUN.md`. | Project | CURRENT | `.stageset/runs/20261202-000437-RUN.md` |
+| FACT-0302 | 2026-12-02 | Kaggle T4 probe environment: 1 visible Tesla T4 on GPU 0, 4 vCPU, 31.35 GB RAM, torch 2.11.0+cu130, CUDA 13.0, 70 W power limit. MPS control exists. DCGM is absent. `nvidia-smi dmon` works. Backup `2dec-morning-backup` was made before the probe. Report `.stageset/runs/20261202-150811-RUN.md`. | Project | CURRENT | `.stageset/runs/20261202-150811-RUN.md` |
+| FACT-0303 | 2026-12-02 | Kaggle T4 steady batch, 24 frames: B64 steady 62.89 ms, flow 13.84, mimi 9.13, other 39.92, GPU busy 36.53%, RTF batch 0.786. B128 67.96 ms, flow 13.51, mimi 14.66, other 39.79, busy 41.45%, RTF 0.849. B256 101.86 ms, flow 15.41, mimi 28.83, other 57.62, busy 43.43%, RTF 1.273. Max rows with RTF <= 0.7 is none. Max rows with RTF <= 1.0 is 128. `other_ms` dominates. Mimi decoder is already FP16. Report `.stageset/runs/20261202-150811-RUN-02.md`. | Project | CURRENT | `.stageset/runs/20261202-150811-RUN-02.md` |
+| FACT-0304 | 2026-12-02 | Kaggle T4 Mimi `decode_group=4`: B128 mimi 15.07 -> 12.94 ms, saved 2.13 ms/frame (14.11%). B256 28.85 -> 26.68 ms, saved 2.17 ms/frame (7.52%). Parity exact at temp 0. Gate is >= 15%, so B128 is just below. Report `.stageset/runs/20261202-150811-RUN-03.md`. | Project | CURRENT | `.stageset/runs/20261202-150811-RUN-03.md` |
+| FACT-0305 | 2026-12-02 | Kaggle T4 phase 3 at temp 0.0: baseline 70.69 ms, `cudnn.benchmark` 63.42 ms (10.3% faster), `channels_last` 66.57 ms (5.8% faster). Both parity exact: max_abs_diff 0.0, corr 1.0, mel_l1 0.0. The first phase 3 timing run used temp 0.3, so its parity was invalid. Gemv reshape microbench saved 10.38% but only 0.0038 ms absolute. Report `.stageset/runs/20261202-150812-RUN.md`. | Project | CURRENT | `.stageset/runs/20261202-150812-RUN.md` |
+| FACT-0306 | 2026-12-02 | Kaggle T4 flow/Mimi overlap: B128 73.13 -> 71.15 ms, saved 1.98 ms/frame (2.71%). B256 107.34 -> 105.08 ms, saved 2.26 ms/frame (2.11%). Parity exact. Gate is >= 5%, so both fail. Report `.stageset/runs/20261202-150812-RUN-02.md`. | Project | CURRENT | `.stageset/runs/20261202-150812-RUN-02.md` |
+| FACT-0307 | 2026-12-02 | Kaggle T4 streaming N=32 single worker: 32 completed, 0 errors, wall 8.43 s. TTFA p50 289.99 ms, p95 297.44, worst 298.48. All 32 streams underran. 70 underrun frames. Max late 516.75 ms. Max gap 2654.07 ms. GPU util avg 26.11%, max 42%. Power avg 31.13 W, max 34.97 W. Stopped at N=32 per rule. Zero-underrun N not reached. Max gap is a chunk boundary, but playback still underruns with 200 ms prebuffer. Report `.stageset/runs/20261202-150812-RUN-03.md`. | Project | CURRENT | `.stageset/runs/20261202-150812-RUN-03.md` |
+| FACT-0308 | 2026-12-02 | Kaggle T4 12 s steady B128 load: 14 runs, GPU util avg 45.77%, max 78%. Power avg 51.40 W, max 75.92 W. DCGM absent. Report `.stageset/runs/20261202-150812-RUN-04.md`. | Project | CURRENT | `.stageset/runs/20261202-150812-RUN-04.md` |
+| FACT-0309 | 2026-12-02 | Kaggle T4 cancel bug reproduced in-process: first TTFA 391.35 ms, 51 blobs total, 50 blobs after cancel, 14560 ms extra audio. The worker raised `InvalidStateError: CANCELLED` when it called `job.future.set_result(part)`. Cause: WS cancel sets only `state["cancelled"]`; it does not cancel the active job. Remote job has no cancel op. Patch `.stageset/2dec-cancel-fix.patch` is written and not applied. Report `.stageset/runs/20261202-150813-RUN.md`. | Project | CURRENT | `.stageset/runs/20261202-150813-RUN.md` |
+| FACT-0310 | 2026-12-02 | Kaggle T4 continuous batching audit: `complete_kv` at `pocket-tts/pocket_tts/modules/attention.py:12` rejects non-uniform row offsets. Cache state is `offset[B]`, `pad[B]`, `cache[2,B,T,H,D]`. Mask uses one shared offset. `pad` handles right-aligned prefixes only. Mimi state has slice and compaction helpers, but there is no slot allocator, per-row mask, or mixed prefill/decode scheduler. Continuous batching is not a drop-in. Report `.stageset/runs/20261202-150813-RUN-02.md`. | Project | CURRENT | `.stageset/runs/20261202-150813-RUN-02.md` |
+| FACT-0311 | 2026-12-02 | Kaggle T4 audio cache design: `ChunkCache` at `Code/batch/call_chunker.py:167` caches text chunks only. No audio cache exists. Design keys on normalized text, voice, language, accent, stream mode, frame group, and model revision. It uses LRU in the front-end and optional worker/disk cache, replays the same blob and event shape, and caches only completed utterances. Report `.stageset/runs/20261202-150813-RUN-03.md`. | Project | CURRENT | `.stageset/runs/20261202-150813-RUN-03.md` |
+| FACT-0312 | 2026-12-02 | Kaggle T4 P1 `other_ms` breakdown with a 4-frame PCM callback like the server: clean steady B128 82.77 ms, B256 123.88 ms. B128 per step: flow 14.15, mimi 13.11, PCM callback 27.57 (26.91 convert), state/KV 8.32, sampler CPU 0.03, queue/emit 2.65, residual 26.27. B256: flow 15.20, mimi 27.36, PCM callback 60.20 (58.97 convert), state/KV 16.58, sampler CPU 0.03, queue/emit 5.88, residual 25.81. cProfile wall 92.11/151.08 ms. Top B128 tottime: `Tensor.cpu` 421.6 ms total, `complete_kv` 193.5, `conv1d` 168.0, `linear` 125.1, `float` 109.5. GPU busy 32.08%/42.26%, idle 87.58/108.65 ms per step, max kernel gap 130.57/123.66 ms. Report `.stageset/runs/20261202-154044-RUN.md`. | Project | CURRENT | `.stageset/runs/20261202-154044-RUN.md` |
+| FACT-0313 | 2026-12-02 | Kaggle T4 P2 thread sweep: B128 steady ms 68.40 (1 thread), 67.87 (2), 68.73 (4). B256 96.40, 96.53, 97.24. Flow and mimi stay within noise. Two threads is best by 0.5% at B128 and 0.1% at B256. No CPU contention gain. Report `.stageset/runs/20261202-154044-RUN-02.md`. | Project | CURRENT | `.stageset/runs/20261202-154044-RUN-02.md` |
+| FACT-0314 | 2026-12-02 | Kaggle T4 P3 separate-process stream sweep (server and nice'd client separate). Fixed4 TTFA p50: N8 444.5, N16 381.6, N24 392.1 ms. Ramp1244: 439.7, 386.3, 384.7 ms. Underrun frames at 200/300 ms prebuffer: fixed4 N8 40/8, N16 16/16, N24 25/24; ramp1244 N8 40/24, N16 64/32, N24 99/49. Chunk-boundary batch wait total: fixed4 1286/2820/5054 ms; ramp1244 1192/2672/4908 ms. Max chunk-boundary wait 108-129 ms. Send gaps max 1039-2188 ms. Ramp does not lower TTFA and raises underruns at N16/24. Ramp needs `.stageset/2dec-group-ramp.patch`; the working tree does not contain it. Report `.stageset/runs/20261202-154044-RUN-03.md`. | Project | CURRENT | `.stageset/runs/20261202-154044-RUN-03.md` |
+| FACT-0315 | 2026-12-02 | Kaggle T4 P4: a cancelled row still computes. Two jobs batched together; job0 was cancelled after its first chunk. Job0 produced 363 chunks total and 362 after cancel. Job1 produced 361 chunks. Job0 future ended with `CancelledError`. Patch to drop the row from the active set is `.stageset/2dec-cancel-row-drop.patch`; the combined patch `.stageset/2dec-cancel-fix.patch` includes it. Neither is applied. Report `.stageset/runs/20261202-154045-RUN.md`. | Project | CURRENT | `.stageset/runs/20261202-154045-RUN.md` |
+| FACT-0316 | 2026-12-02 | Kaggle T4 P5 `cudnn.benchmark`: no prewarm B128/24 cold 119.71 ms/step vs warm 62.98 (+90.06% wall). After a 9-bucket prewarm (B64/128/256 x frames 8/24/64, 28.46 s total), prewarmed shapes show no spike: B128/24 -1.87%, B64/64 +1.10%, B256/24 -0.27%. New cold shapes still spike: B96/32 83.48 vs 52.18 (+59.99%), B160/32 135.85 vs 67.80 (+100.37%), B224/48 148.19 vs 81.66 (+81.46%). Prewarm exact shapes; new shapes still autotune. Report `.stageset/runs/20261202-154045-RUN-02.md`. | Project | CURRENT | `.stageset/runs/20261202-154045-RUN-02.md` |
+| FACT-0317 | 2026-12-02 | Kaggle T4 fast-step A/B/D, parity 0.0, B64/128/256 step ms: baseline 62.36/80.57/127.72; A GPU int16 55.58/76.22/125.95; B pinned 4-frame copy 50.75/65.64/109.44; A+B 50.77/66.46/118.45; D flow_lm CPU-int KV + no pad.any 56.09/75.73/124.25; B+D 55.16/60.99/107.00; A+B+D 50.02/62.39/113.38. B is the main win; A helps B64 only; B+D is best parity-safe at B128/256. Report `Code/tools/out/kaggle_t4/FASTSTEP-REPORT.md`. | Project | CURRENT | `Code/tools/out/kaggle_t4/FASTSTEP-REPORT.md` |
+| FACT-0318 | 2026-12-02 | Kaggle T4 C overlap pipeline (`overlap_decode=True` with A+B sink) is parity exact but slower: B64 56.31, B128 80.06, B256 134.98 ms vs A+B+D 50.02/62.39/113.38. Mimi group 1 is not parity-safe (30/23/122 LSB); group 4 is exact and faster. Report `Code/tools/out/kaggle_t4/FASTSTEP-REPORT.md`. | Project | CURRENT | `Code/tools/out/kaggle_t4/FASTSTEP-REPORT.md` |
+| FACT-0319 | 2026-12-02 | Kaggle T4 F sync count with `set_sync_debug_mode("warn")`, A+B+D, B64/8 frames/8 steps: 72 warnings. Steady ~6.5/step: `batched_stream.py:657` 2.0, Mimi `attention.py:12` 1.5, `attention.py:14` 1.5, `attention.py:110` 1.5. Setup/lazy: `batched_stream.py:334/336/337/196` and `faststep.py:118` 0.25 each. D removed flow_lm `complete_kv` and `pad.any`; Mimi still syncs. Report `Code/tools/out/kaggle_t4/FASTSTEP-REPORT.md`. | Project | CURRENT | `Code/tools/out/kaggle_t4/FASTSTEP-REPORT.md` |
+| FACT-0320 | 2026-12-02 | Kaggle T4 G streaming with cudnn prewarm, N=8/16/24/32/48, fixed4, nice'd client: 0 errors, TTFA p50 536.2/493.6/521.6/552.1/320.3 ms; underrun frames 200/300 52/14, 92/16, 165/149, 208/181, 77/74. Send gaps dominate (sum 28.8/64.6/107.8/147.1/272.0 s); chunk-boundary second; batch_wait classified 0 but total 1.2/2.9/4.8/7.0/17.9 s. cudnn prewarm did not lower TTFA vs P3 (N24 521.6 vs 392.1) because prewarm text/shape did not match. Report `Code/tools/out/kaggle_t4/G-REPORT.md`. | Project | CURRENT | `Code/tools/out/kaggle_t4/G-REPORT.md` |
+| FACT-0321 | 2026-12-02 | Kaggle T4 I bucket prewarm 64/128/192/256 x 8/24/64: exact buckets after prewarm spike -0.99% to +3.68%. New shapes still spike: 48x24 +66.61%, 96x32 +51.96%, 160x32 +103.18%, 224x48 +83.74%, 288x24 +113.22%. Pad to buckets. Report `Code/tools/out/kaggle_t4/I-REPORT.md`. | Project | CURRENT | `Code/tools/out/kaggle_t4/I-REPORT.md` |
+| FACT-0322 | 2026-12-02 | Kaggle T4 J: `.stageset/2dec-cancel-fix.patch` applied in `/tmp/jscratch`; P4 rerun gives `job0_chunks_after_cancel=0`, `job1_chunks=373`, `job0_future_exception=CancelledError()`. `cid` is defined at `Code/batch/ipc.py:411` before `op == "cancel"` and used in the reply. Row drop works. H ran on the HTTP prefetch path: 0 errors, but mixed vs WS; N48 much worse (841/684 underrun frames vs 77/74). WS prefetch still not implemented. Report `Code/tools/out/kaggle_t4/J-REPORT.md` and `Code/tools/out/kaggle_t4/FASTSTEP-REPORT.md`. | Project | CURRENT | `Code/tools/out/kaggle_t4/J-REPORT.md` |
+
+| FACT-0323 | 2026-12-02 | T4 items 2-4 (`kaggle-T4`, 24 frames, group 4, parity 0.0). B+D vs S3 step ms: B64 57.69/47.35, B96 64.30/51.56, B128 66.00/61.25, B160 75.48/68.61, B192 84.38/80.25, B256 103.94/103.26. S3 RTF 0.592/0.645/0.766/0.858/1.003/1.291. S3 holds RTF<=0.7 to ~111 rows and RTF<=1.0 to ~191 rows. S3 = `countdown_async=True` (pinned readback, flush one step later) plus Mimi host KV offset/pad. `loop_ms` drops 13.24 to 0.56. Report `.stageset/runs/20261202-164814-RUN.md`. | Project | CURRENT | `.stageset/runs/20261202-164814-RUN.md` |
+| FACT-0324 | 2026-12-02 | T4 item 2 pipelined sink (double-buffered pinned + sender thread), parity 0.0: B64 50.03 (-13.3%), B96 55.11 (-14.3%), B128 63.87 (-3.2%), B160 73.39 (-2.8%), B192 84.70 (+0.4%), B256 113.24 (+9.0%) vs B+D. `send_ms` at B256 rises 6.74 to 54.68 ms. The extra thread loses at high B on 4 vCPU. Report `.stageset/runs/20261202-164814-RUN.md`. | Project | CURRENT | `.stageset/runs/20261202-164814-RUN.md` |
+| FACT-0325 | 2026-12-02 | T4 item 5 WS prefetch A/B, 0 errors, same code. TTFA p50 pf0/pf1: N8 427.1/416.7, N16 379.0/402.4, N24 390.0/379.8, N32 293.0/279.5 ms. Underrun frames at 200: 40/8, 16/16, 33/26, 40/32. At 300: 8/8, 16/16, 27/25, 3/0. Send gap sum drops 20-32% at every N. Batch wait sum rises to 7647/13790/21547/23386 ms. Prefetch is on by default (`ARSENAL_WS_PREFETCH=1`). Report `.stageset/runs/20261202-164814-RUN-02.md`. | Project | CURRENT | `.stageset/runs/20261202-164814-RUN-02.md` |
+| FACT-0326 | 2026-12-02 | T4 item 7: after a 24-shape bucket prewarm (rows 32..256 step 32, frames 8/24/64), B96/B160/B224 at 24 frames have cold spike +0.36/+0.11/-0.56%; 96x32, 160x32, 224x48 have -0.02/-0.01/-1.41%. Non-bucket B100 and B250 run with `cudnn.benchmark=false` and show +9.09% and +1.91% cold extra. New file `Code/batch/cudnn_policy.py`; `apply_bucket_policy` runs at the start of `_stream_single`. Report `.stageset/runs/20261202-164815-RUN-02.md`. | Project | CURRENT | `.stageset/runs/20261202-164815-RUN-02.md` |
+| FACT-0327 | 2026-12-02 | T4 item 6: `RemoteWorkerPool` in `Code/batch/ipc.py` routes each job to the worker with the lowest (local inflight rows + remote `queue_depth`). Unit check with fake workers passes all seven assertions. `ARSENAL_WORKER_ROUTE=least` is the default for more than one socket. The 16-stream WS replay over IPC is blocked: the front-end records 16 call sessions but `queue_depth` stays 0 and all clients time out. One stream through the same pool returns audio. A static single worker shows the same 16-stream stall, so the router is not the cause. Report `.stageset/runs/20261202-164815-RUN.md`. | Project | CURRENT | `.stageset/runs/20261202-164815-RUN.md` |
+
+- FACT-0339: with `ARSENAL_DIAG=1`, 16 long texts each print `WSDBG arrive` and
+  `WSDBG before submit`, so the WebSocket text reaches the submit call. No
+  traceback follows, `/health` still answers (`queue_depth` 0,
+  `active_call_sessions` 16), and no PCM leaves. The stall is after the submit
+  call returns, not in the read path.
+- FACT-0340: `ARSENAL_WS_PREFETCH_DEPTH=2` is available in the front-end. Depth
+  2 queues the next two chunks and opens each gate after the previous sender
+  finishes. Depth 0 keeps the old one-chunk path.
+- FACT-0341: `countdown_async` is now ON by default in `BatchedStream.__init__`
+  (`countdown_async: bool = True`).
+
+- FACT-0342: The N=16 long-text stall was not a submit stall. The remote WS text
+  branch sent `chunk_start` and `chunk_done` but no `utterance_done`, so every
+  client waited for its 180 s timeout. `Code/batch/server.py` now sends
+  `utterance_done` and an `error` event with the job exception. N=16 long text
+  gives 16/16 streams, 0 errors, 1548 frames. Report
+  `.stageset/runs/20261202-181247-RUN.md`.
+- FACT-0343: The GPU-side `on_chunk` in `Code/batch/ipc.py` read `job` before
+  `worker.submit` assigned it. A fast worker raised `NameError` and dropped the
+  chunk. A `job_ref` holder fixes it. `Code/tests/test_ipc_split.py` passes 4/4.
+  Report `.stageset/runs/20261202-181247-RUN.md`.
+- FACT-0344: Stream matrix on one T4 over IPC, 3 repeats, 0 errors in all 45
+  cells. One worker medians: N=8 p95 86.2 ms, N=16 96.4, N=24 113.2, N=32
+  156.0, N=48 135.0. Two workers: 96.0/104.1/147.3/114.6/169.0. Four workers:
+  176.8/237.6/252.2/311.2/633.8. One worker is the best setting. Report
+  `.stageset/runs/20261202-182000-RUN.md`.
+- FACT-0345: `pcm_group_bytes` in `Code/batch/server.py` makes int16 on the GPU
+  and copies into a cached pinned buffer. Output bytes are identical to the old
+  path. B256x4 group cost: new 1.05 ms, old 1.69 ms warm, 5.57 ms cold. The
+  37.2 ms in the p6 timeline is probe-only numpy work, not server cost. Report
+  `.stageset/runs/20261202-182000-RUN-02.md`.
+- FACT-0346: Kaggle T4 split A/B sweep, 48 cells, 3 repeats, 0 errors, B =
+  384 to 768. A (morning) medians: 824.2/712.2/780.3/855.0/935.9/16691.7 ms.
+  B (new tree) medians: 1776.4/1460.6/791.5/6847.1/902.1/15397.1 ms. A and B
+  are equal at B=512 within noise (780 vs 791 ms). B=768 collapses in both.
+  Report `.stageset/runs/20261202-191958-RUN.md`.
+- FACT-0347: On one Kaggle host with 4 vCPU, 4 front-end processes plus 2 GPU
+  workers plus the load client saturate the CPU. A single cell spreads 4 to
+  13 s in p95 across 3 repeats. GPU util stays at 35 to 39 percent and power
+  at 33 to 36 W while calls wait. The morning L4 numbers (B=512 median
+  289 ms) are not reproducible here. Report `20261202-191958-RUN.md`.
+- FACT-0348: Layouts on the new tree: 2FE+2W B512 median 7345.2 ms, B576
+  881.7; 4FE+1W B512 4588.2, B576 1748.7; 4FE+2W B512 791.5, B576 6847.1. All
+  0 errors. No layout is clean on this host. The earlier 1W advantage holds
+  only at low N. Report `20261202-191958-RUN.md`.
+- FACT-0349: Sustained live calls on Kaggle T4, 4FE+2W, 5 to 15 s utterances,
+  Poisson, 200 ms prebuffer: N=128 gives 342 utterances, 0 errors, TTFA p50
+  2645 ms, p95 4251 ms, 8 underrun streams, max gap 2675 ms. N=384 gives 781
+  utterances, 0 errors, p50 3517, p95 7851, 167 underrun streams, max gap
+  3178 ms. The zero-underrun N is below 128 and is not yet measured. Report
+  `20261202-191958-RUN.md`.
+- FACT-0350: The split load client sent no timestamps, so the front-end
+  `ws_send_to_recv_ms` was 0.0 and `stage_ms` was empty. `chunk_timing`
+  events already carry `submit_ns`, `batch_start_ns`, `first_emit_ns`,
+  `first_byte_sent_ns`, and `batch_wait_ms`. `Code/tools/kaggle_t4_ws_load.py`
+  now reads them and sends `sent_ns`.
+- FACT-0351: Modal T4, 4FE+2W, 4 repeats, 0 errors: B=512 p50 278.3,
+  median p95 290.4, worst 291.6; B=640 p50 344.3, median p95 359.9, worst
+  365.1. Stage p50 at B=512: prep 10.96, cond 97.19, first 78.46. At B=640:
+  12.37 / 126.79 / 92.12. Max passing B is 512, +1.4 ms against the morning
+  289/291. Report `.stageset/runs/20261202-221500-RUN.md`.
+- FACT-0352: Cond against text tokens on T4 at B=256: 4 tokens 20.87 ms,
+  17 tokens 48.08, 32 tokens 88.02. Slope 2.24 ms per token, intercept
+  12.3 ms. First does not scale with tokens (86.8 to 96.6 ms) and scales with
+  rows. Report `20261202-221500-RUN.md`.
+- FACT-0353: The first chunk is already about three words, so the new
+  `ARSENAL_CALL_FIRST_MAX_TOKENS` cap at 8, 12, and 16 tokens is a no-op:
+  median p95 331.2 / 335.7 / 341.6 ms against a warm 306.9 ms at cap 0.
+  WAV files for English and Hindi are written and not listened to. Report
+  `20261202-221500-RUN.md`.
+- FACT-0354: Padding waste: a mixed 16.4-token batch at B=256 costs 85.35 ms
+  against 88.02 ms for a uniform 34-token batch and 48.08 ms for a uniform
+  17-token batch. Six length buckets cost 103.6 ms, worse than one mixed
+  batch. Segmentation pays the fixed 12 ms cond cost per batch.
+- FACT-0355: Stale 200 ms remote depth, 640-row straggler after 320 preloaded
+  rows: worst batch wait 554.3 ms for the current picker, 450.2 for strict
+  even split, 420.7 for even-least with fresh inflight. End skew 1300.2 /
+  1052.0 / 397.6 ms. For forty 16-row batches: 191.2 / 20.0 / 20.0 ms.
+  `ARSENAL_WORKER_ROUTE` now accepts `even` and `even-least`; default stays
+  `least`. Report `20261202-221500-RUN.md`.
+- FACT-0356: The cond pass does not recompute the voice prefix. The
+  conditioned profile `voice_state` already holds the voice KV at offset 52
+  tokens. Each call clones it to B rows and runs cond over text tokens only.
+  Voice 52 tokens, text 51 tokens. Report `.stageset/runs/20261202-230500-RUN.md`.
+- FACT-0357: Kaggle T4, medians of 3: B=128 clone 3.87 ms, cond text 79.94 ms,
+  first 56.01 (flow 19.35, Mimi 37.25), state 412 MB. B=256 clone 5.84, cond
+  130.54, first 89.04 (flow 20.37, Mimi 71.28), state 824 MB. Recomputing the
+  voice prefix would add 62.84 and 123.85 ms. Report `20261202-230500-RUN.md`.
+- FACT-0358: Single-compute voice KV plus expansion to 8 rows is exact:
+  finite KV max abs diff 0.0, offsets equal, first-step latent bitwise equal
+  with diff 0.0. `cache_bitwise_equal` is False only because untouched slots
+  hold NaN. The path is already cached in production, so it ships nothing.
+  Report `20261202-230500-RUN.md`.
+- FACT-0359: Expected T4 B=512 stage p50 with text-cond cache hits: prep
+  10.96, cond 0, first 78.46, first-byte compute 89.4 ms against 186.6 ms
+  today. End-to-end p95 would fall by up to the 97.19 ms cond term.
+- FACT-0360: The remote-frontend branch in `Code/batch/server.py` sent
+  `chunk_done` but skipped `utterance_done` when `ARSENAL_WS_NO_CONTROL=1`.
+  Every load-client utterance then hit its deadline: N=16 16/16 `timeout`,
+  N=64 64/64 `timeout`. Fix: send `utterance_done` unconditionally in the
+  remote branch and gate only `chunk_start`. Verified after fix, N=16,
+  prebuffer 500, duration 10 s, 4FE+2W: 37/37 completed, 0 errors, TTFA p50
+  840.5 ms, p95 2073.3 ms, underruns 2 streams and 34 frames (cold start).
+  Session `.stageset/sessions/maintenance-20261203-t4-sustained-direction.md`.
+- FACT-0361: `Code/tools/kaggle_t4_ws_load.py` sustained mode opened a new
+  WebSocket for every utterance. Warmup with 9 calls at prebuffer 1000 ms had
+  TTFA p50 1178 ms. Changed to one persistent WebSocket per stream with
+  multiple `text` messages and 3-6 s turns. That is the live-call model; the
+  per-utterance reconnect path is retired for sustained tests.
+- FACT-0362: T4 container CPU masks are unstable under `cpu=8`. One launch
+  exposed 8 vCPU; 4FE+2W gave one core per worker and N=64 at prebuffer 200
+  had TTFA p50 1752 ms with 17/214 past utterances underrun (old reconnect
+  client). Another launch exposed 24 vCPU; 1FE+2W gave five cores per worker.
+  `sustained` now prints `n` and the cgroup quota in `READY`. Compare runs only
+  at the same `n`.
+- FACT-0363: T4 capacity for `cpu=8,memory=16384` can queue for more than
+  11 minutes; a queued app costs no GPU credits until it schedules. Historical
+  mitigation is a capacity hunter that keeps a window of attempts and keeps
+  the first scheduled app. `Code/deploy/hunt_l4.py` is the L4 version;
+  `Code/deploy/hunt_t4.py` adapts it to `modal_t4_sustained.py::sustained`.
+- FACT-0364: The hunter control surface is `modal container list --json` for
+  the winner and `modal app stop -y <app-id>` for losers. Ephemeral detached
+  apps do appear in `modal app list --json` with state `ephemeral (detached)`,
+  so the hunter can stop queued losers by app id before they schedule.
+- FACT-0365: `underruns()` in `Code/tools/kaggle_t4_ws_load.py` used a global
+  `t0_ref`, which every concurrent utterance overwrote. Underrun counts from
+  the first persistent-call run (N=64 p200 29/410, N=128 p200 14/678) are
+  invalid. Fixed: pass the per-utterance `t0`. Report
+  `.stageset/runs/20261203-134836-RUN.md`.
+- FACT-0366: Modal T4, 1FE+2W, n=24, 3-6 s turns, 15 s window, 0 errors at
+  every N 64-256. Max N with zero underruns: p200 0, p500 0, p1000 0, p3000
+  192. p3000 clean at N=64/128/192. p3000 N=256 fails: 71/256 streams, 71/839
+  turns, 1593 frames late, TTFA p95 3796 ms. p1000 N=64 already fails
+  (121/358 turns); N=256 fails (609/962). Report
+  `.stageset/runs/20261203-134836-RUN.md`.
+- FACT-0367: The sustained bound is per-turn first-byte admission, not steady
+  stream RTF. New `chunk_done.fe_first_byte_ms` p50 equals TTFA p50 within
+  1 ms: p3000 N64 635, N128 943, N192 1214, N256 1658 ms. Burst first-byte
+  compute is about 186 ms. Each affected stream loses about one blob on one
+  turn, not continuous frames. Report `.stageset/runs/20261203-134836-RUN.md`.
+- FACT-0368: `Code/deploy/hunt_t4.py` works. Six detached attempts, first T4
+  container wins, all other `arsenal-t4-sustained` apps stopped by id. One
+  poll saw two containers and the loser was stopped within 5 s. The controller
+  must launch with `Popen`; `modal run --detach` still streams logs and blocks
+  `subprocess.run`.
+- FACT-0369: Worker-side admission timing plumbed through the remote path:
+  `ipc.py` sends `result.timing` with `created_at`, `started_at`,
+  `submit_ns`, `batch_start_ns`, `first_emit_ns`, `batch_wait_ms`
+  (`started_at - created_at`); `server.py` emits
+  `chunk_done.worker_batch_wait_ms` from `job.future.result()`; the load client
+  aggregates `batch_wait_p50_ms` / `admission_wait_p50_ms` and emits per-turn
+  `TURN` / `TURNSTAT` lines with `--log-turns`. Verified on Modal T4:
+  68 visible turns at N=64/p500/MF=24, `batch_wait_ms` p50 1067 / p95 1607 ms,
+  `fe_first_byte_ms` p50 1142 / p95 1663 ms, TTFA within ~80 ms of batch wait.
+  Source: `/tmp/t4_app.log` (winner `ap-hDYlCYy2VDrwABdJRfQkXp`).
+- FACT-0370: Admission-bound diagnostic, Modal T4 1FE+2W, n=24,
+  prebuffer 500 ms, max_frames 24, 3-6 s turns, duration 10 s: 220
+  utterances, 0 errors, TTFA p50 927 ms / p95 1649 ms, `batch_wait_p50_ms`
+  1015 ms, underrun streams 62/64, underrun frames 1795. p500 zero-underrun N
+  is 0 at N=64. Per-turn admission behind an in-flight batch, not steady RTF,
+  is the limit. Source: `.stageset/runs/20261203-141000-RUN.md`.
+- FACT-0371: Lane split implemented (`ARSENAL_WORKER_ROUTE=lane`,
+  `ARSENAL_LANE_FIRST_FRAMES=16`): first <=16 frames to `CALL_FIRST`
+  (`min(max_frames, 16)` cap), continuation to `CALL_CONT` at `max_frames`;
+  both jobs submit before either drains; one `chunk_done`/`utterance_done`
+  with per-lane `batch_wait_ms`. First lane run (N=64/p500/MF=24/duration 10
+  s, n=24) FAILED: 64/64 timeouts because the lane branch gated
+  `chunk_done`/`utterance_done` on `skip_control` (True under
+  `ARSENAL_WS_NO_CONTROL=1`); the non-lane path already sends both
+  unconditionally. Fix: send both unconditionally in the lane branch. Rerun
+  pending. Source: `Code/batch/ipc.py`, `Code/batch/server.py`,
+  `Code/deploy/modal_t4_sustained.py`, `Code/deploy/hunt_t4.py`;
+  `/tmp/t4_app.log` (winner `ap-hDYlCYy2VDrwABdJRfQkXp`).
+- FACT-0372: The sustained probe starved the second GPU worker. Each frontend
+  got only `ARSENAL_WORKER_SOCK` (one socket), so worker 1 stayed idle at 0.9%
+  and 0.2% busy and `ARSENAL_WORKER_ROUTE=lane` never engaged. `server.py`
+  needs `ARSENAL_WORKER_SOCKS` with more than one item to build a
+  `RemoteWorkerPool`. Fix: the probe now sets the plural list for every
+  frontend. With the fix, plain N=64 has worker busy 86.1/81.7%. Source:
+  `.stageset/runs/20261203-085836-RUN.md`.
+- FACT-0373: Modal T4 lane A/B, one container n=14, N=64, prebuffer 500 ms,
+  max_frames 24, 1FE+2W, 10 s, 0 errors both cells. Plain (least) TTFA p50
+  1097.1 / p95 1805.2 ms, batch wait p50 1057.4 ms, underrun 63/64 streams,
+  135 utterances, 2118 frames, worker busy 86.1/81.7%. Lane TTFA p50 333.8 /
+  p95 741.2 ms, batch wait p50 317.8 ms, underrun 64/64 streams, 117
+  utterances, 3974 frames, worker busy 0.6/79.3%. Lane cuts TTFA 3.3x but
+  raises frame loss per utterance from 10.4 to 32.6. Lane is not a clean win.
+  Source: `.stageset/runs/20261203-085836-RUN.md`.
+- FACT-0374: The lane route does not balance workers for short turns.
+  `ipc._pick` sends `CALL_FIRST`/`NORMAL` to worker 0 and `CALL_CONT` to
+  worker 1, but `split_by_frame_budget(text, 16)` on a 3-6 s turn usually
+  yields one part, so worker 0 stays idle and worker 1 carries the load
+  (busy 0.6/79.3%). Source: `.stageset/runs/20261203-085836-RUN.md`.
+- FACT-0375: Target-config T4 cells, one container n=14, N=64, prebuffer
+  500 ms, 1FE+2W with two worker sockets, conditioned voice `v1`, sentence
+  mode, 0 errors. Plain first-frames 16/24/32: TTFA p50 713.7/905.3/1322.7 ms,
+  p95 1296.9/1936.1/2142.8 ms, batch wait p50 692.2/797.4/1220.5 ms,
+  underrun frames 1397/2123/2677, frames per turn 5.3/10.7/15.1, worker busy
+  82/82, 82/83, 88/88%. Lane at 24: TTFA p50 488.6 / p95 1495.9 ms, batch wait
+  258.5 ms, 4944 underrun frames (39.6 per turn), worker busy 0.6/78.6%.
+  No cell has zero underrun streams. Source:
+  `.stageset/runs/20261203-091125-RUN.md`.
+- FACT-0376: The first-chunk frame cap sets the admission tail. On the same
+  container and mask, TTFA p50 and batch wait p50 both rise with the cap
+  (16 < 24 < 32), and lost frames per turn rise with it. A smaller first chunk
+  is better for latency and continuity at N=64/prebuffer 500. The fixed 24 is
+  not the latency-optimal value. Source:
+  `.stageset/runs/20261203-091125-RUN.md`.
+- FACT-0377: The sustained gate contradicts the client deadline model. The
+  client marks frame k late when arrival > `t0 + prebuffer + 80 ms * k`, so at
+  prebuffer 500 ms a first frame later than 500 ms is already late. Tier A asks
+  for N=192, prebuffer 500 ms, 0 underruns, TTFA p95 <= 600 ms; the 600 ms
+  allowance alone forces about 5% late first frames. Best measured TTFA under
+  load is p50 488.6 ms (lane) and 713.7 ms (plain first 16), both with p95
+  above 500 ms. The gate needs one of: first-blob exemption, prebuffer floor
+  800-1000 ms, or TTFA p95 <= 500 ms. Source:
+  `SUMMARY-FOR-CLAUDE.md`, `Code/tools/kaggle_t4_ws_load.py`.
+- FACT-0378: P0 as specified cannot run on the current load client.
+  `Code/tools/kaggle_t4_ws_load.py` has `--arrival-mean-s` and `--log-turns`
+  but no closed-loop think-time model, no always-talking mode, and no
+  per-frame arrival or lead-time log. The batch/admission metrics that do
+  exist are aggregated in `TURN`/`TURNSTAT`. Required change is about 100
+  lines in that one file; the server side already emits `chunk_done`
+  timestamps, `fe_first_byte_ms`, and `worker_batch_wait_ms`. Source:
+  `SUMMARY-FOR-CLAUDE.md`, `Code/tools/kaggle_t4_ws_load.py`.
+- FACT-0379: P0-lite on one Modal T4, n=14, 1FE+2W, conditioned `v1`, 24 first
+  frames, prebuffer 500 ms, 3 reps x 30 s, 0 errors. Buffer-fill playback model
+  (playback starts after 500 ms of media; frame i due at start + 80*i;
+  underrun only after start). TTFA p50/p95 and start-latency p50/p95 in ms:
+  N=64 closed 357.8/1471.0 and 574.6/1679.5; N=64 always 382.1/1520.1 and
+  583.0/1761.8; N=128 closed 650.4/1729.6 and 1028.0/2021.4; N=128 always
+  903.2/1448.9 and 1157.0/1789.7; N=192 closed 742.3/2030.6 and 1047.0/2318.2;
+  N=192 always 751.9/2022.7 and 1155.0/2297.3. Post-start underruns are zero at
+  N<=128; at N=192, 126/87 streams and 335/366 frames are late. Tier A fails on
+  TTFA, start latency, and underruns. Source:
+  `.stageset/runs/20261203-p0lite-RUN.md`.
+- FACT-0380: Sustained admission wait equals one in-flight first chunk, not a
+  load effect. P0-lite admission p95 at N=64/128/192 is 1469/1770/2037 ms
+  (closed) and 1509/1447/1995 ms (always). A 24-frame chunk at 61-85 ms per
+  step is 1.46-2.04 s, which matches the tail. GPU util is 58.3% at N=64 and
+  82.6% at N=192, worker busy 73-91%, duty 0.5-0.8: the GPU idles behind chunk
+  boundaries. Chunk-granular admission costs up to 24 steps by construction.
+  Source: `.stageset/runs/20261203-p0lite-RUN.md`.
+- FACT-0381: `Code/tools/kaggle_t4_ws_load.py` now uses the buffer-fill
+  playback model, reports TTFA, fill time, start latency, admission wait
+  p50/p95, post-start underrun streams/frames, minimum lead, duty cycle, and
+  achieved row-frames/s. Pacing is `closed` (playback end + 1.5-4 s think),
+  `always` (playback end + 0.3 s), or legacy `poisson`. Start latency is TTFA
+  plus fill time and is 220-260 ms above TTFA at N<=128 with P=500.
+  `Code/batch/server.py` emits `STEPLOG` (rows, steps, step ms, flow ms, Mimi
+  ms, emit ms, loop ms) when `ARSENAL_STEP_LOG=1`; the probe parses it per
+  cell. Source: `Code/tools/kaggle_t4_ws_load.py`, `Code/batch/server.py`.
+- FACT-0382: The first step-ms sweep is invalid. `ARSENAL_STEP_LOG=1` prints
+  `step_ms` 68.95 and `wall_ms` 103.6 for B=64/128/256/384/512 (rows per worker
+  32-258), bit-identical across cells, and `mimi_ms` 5048 > `wall_ms` 103.6 for
+  the same call. Burst TTFA in this probe is 0.74-1.75 s, not the 0.29 s gate,
+  so the probe path differs from the gate path. Cause: per-cell reads use byte
+  offsets into a log inherited as an fd, and event pairs are aggregated across
+  calls. Do not gate on these numbers. Fix: sequence-stamped STEPLOG lines,
+  timestamp-window read, profiling off during burst gates. Source:
+  `.stageset/runs/20261203-step-sweep-RUN.md`.
+- FACT-0383: The 290 ms burst gate does not reproduce on the current tree.
+  4FE+2W, B=512, 24 first frames, 0 errors: TTFA p50 1704.0 / p95 1713.6 ms.
+  1FE+2W: p50 4349.1 / p95 6284.6 ms. The p50 is one full first chunk, not one
+  step: 512 texts spread over the 150 ms formation window and the 300 ms
+  first-chunk cap split the work into 2-4 chunks per worker, served in
+  series. The 290 ms gate needs all 512 rows in one batch per worker; pin
+  formation before quoting the gate. Source:
+  `.stageset/runs/20261203-burst-gate-RUN.md`.
+- FACT-0384: `BatchedStream` now has monotonic host-clock counters (rows,
+  steps, step_ms_sum, batch_wall_ms_sum, batches) with no per-step sync and no
+  CUDA events, exposed through `BatchWorker.step_stats`, IPC op `step_stats`,
+  `RemoteWorkerPool.remote_step_stats`, and `GET /debug/step_stats`. A raw read
+  after warmup gives per worker rows 3521, steps 42, step_ms_sum 23520 ms,
+  batch_wall_ms_sum 26148 ms, batches 8. Batch wall 3268 ms per 24-frame batch
+  matches the 3604 ms T4 baseline, so batch wall is usable. Per-cell deltas are
+  zero because the read after a burst blocks behind queued jobs and returns an
+  empty worker list, and `rows` counts internal batch size (~440 per batch for
+  16 utterances), not requested rows. Source:
+  `.stageset/runs/20261203-burst-gate-RUN.md`, `Code/batch/batched_stream.py`,
+  `Code/batch/ipc.py`, `Code/batch/server.py`.
+- FACT-0385: The load client now splits admission per chunk using
+  `chunk_done.index`: `adm_first_p50/p95_ms`, `adm_cont_p50/p95_ms`,
+  `late_frames_first`, `late_frames_cont`, `turns_with_cont_late`, and
+  `cont_gap_events` (chunks with at least one late frame). Late frames are
+  attributed to a chunk by the first `chunk_done` timestamp at or after the
+  frame arrival. Verified on a synthetic stream (one 24-frame blob then 40
+  single frames); not yet exercised on a T4 cell. In P0-lite the reported
+  admission p50 683.9 ms exceeds TTFA p50 357.8 ms at N=64 closed because the
+  admission median is over all chunks, including continuation chunks, while
+  TTFA only covers chunk 0. Source: `Code/tools/kaggle_t4_ws_load.py`,
+  `.stageset/runs/20261203-p0lite-RUN.md`.
+- FACT-0386: The historical B=512 burst gate DOES reproduce on the current
+  tree when run with the original probe. 4FE+2W, 2 warmups + 4 repeats,
+  0 errors, n=3: median p95 285.7 / 287.5 / 295.2, worst 338.5, p50 272.6 /
+  273.6 / 284.3. Current server defaults (quiet 50, cap 300, grace 20) give
+  median 288.7, worst 288.9 at B=512. B=448 passes (249.1 / 254.9). B=576
+  fails the median gate (319.4 / 328.4) and had one 2065 ms outlier, so max
+  passing B stays 512. The earlier 1704 ms figure came from the sustained
+  harness (playback-model TTFA, quiet 50/cap 300), not from this gate. Report
+  `.stageset/runs/20261203-b0-baseline-RUN.md`.
+- FACT-0387: Server defaults that decide burst formation are unchanged from
+  the 289/291 build: `ARSENAL_BATCH_WINDOW_MS` 150, `ARSENAL_CALL_FIRST_QUIET_MS`
+  50, `ARSENAL_CALL_FIRST_HARD_CAP_MS` 300, `ARSENAL_CALL_FIRST_GRACE_MS` 20,
+  `ARSENAL_MAX_FRAMES` 192, `ARSENAL_CALL_FIRST_MAX_FRAMES` 24. New since that
+  build, and ON by default: `pcm_group_bytes` 4-frame egress, `ARSENAL_WS_PREFETCH`
+  1/depth 1, `countdown_async=True`, cuDNN bucket policy per batch. The chunker
+  token cap is env-gated OFF. Only the first four decide formation, so the gate
+  reproduces. Report `.stageset/runs/20261203-b0-baseline-RUN.md`.
+- FACT-0388: Per-cell step-counter deltas were zero for two reasons. (1)
+  `TTSEngine._mode_stream` builds streams with `copy.copy(source)`; the counters
+  were plain ints, so each copy froze its own snapshot, and `BatchWorker` read
+  only `engine.stream`, which never serves a call. (2) `/debug/step_stats`
+  returned the raw IPC envelope `{"type":"control","ok":true,"stats":{...}}`
+  for a single `RemoteWorker`, so the harness saw no `workers` list. Fix: one
+  mutable `stat` dict shared by copies, worker aggregation over every distinct
+  stat dict (stream/profile/ref/mode/fallback, deduped by id), endpoint
+  normalization, and the harness queries all front-ends and dedupes by socket.
+  Report `.stageset/runs/20261203-b1-counters-RUN.md`.
+- FACT-0389: Row semantics: `req_rows` = texts submitted, `exp_rows` = chunk
+  rows streamed. Expansion is 2.8x on average (16 requests -> 45.1 stream rows),
+  because an utterance becomes a first chunk plus continuations. Report these
+  separately; RTF must name which one it uses.
+- FACT-0390: T4 step ms from monotonic host counters, 8-frame bench, 0 errors.
+  One worker, 32/64/96/128/192/256 requested rows: 30.63 / 26.88 / 43.51 /
+  49.61 / 67.74 / 84.64 ms (exp rows 22.2 / 44.8 / 67.8 / 90.2 / 135.0 / 180.8).
+  Two workers on the same T4, total b 64/128/192/256/384/512: 48.56 / 48.48 /
+  86.51 / 109.01 / 150.93 / 208.18 ms. RTF exceeds 1.0 at 192 rows/worker with
+  2 workers and at 256 with 1. 8-frame requests inflate step ms versus a
+  24-frame chunk. Report `.stageset/runs/20261203-b1-counters-RUN.md`.
+- FACT-0391: Sync-free countdown (`ARSENAL_ND_LAG=1`, default 0) uses a ring
+  of `decode_group` pinned buffers and non-blocking `query()` reads instead of
+  one `nd_ev.synchronize()` per step. First version failed with "list index out
+  of range" (64/128) because only `pending[-1]` got a mask; the ring fix gives
+  every pending frame its own mask. After the fix B=128, 2 workers, 0 errors,
+  128/128. Burst path unchanged (both flags off). Report
+  `.stageset/runs/20261203-b1-counters-RUN.md`.
+- FACT-0393: Sync count at B=128 with `set_sync_debug_mode("warn")` after the
+  nd-lag fix: 12759 warnings over 184 steps = 69.3 per step (24-frame gate);
+  4087 over 56 = 73.0 per step (8-frame bench). `complete_kv` is called 1536
+  times (8.35/step, ~17 syncs/step), so ~52 syncs/step come from other model
+  ops. Our own nd sync is 8 per cell (one final read per batch). The "<1 sync
+  per step" target needs the model-side patch, not a scheduler change. Step ms
+  unchanged (53.36 vs 53.46). Report `.stageset/runs/20261203-b1-counters-RUN.md`.
+- FACT-0392: P2 continuous-batching blocker, restated for the current tree:
+  `pocket_tts/modules/attention.py::complete_kv` requires one shared offset
+  (`torch.all(offset == offset[0])`) and writes with a Python-int slice; cache
+  state is `offset[B]`, `pad[B]`, `cache[2,B,T,H,D]` with one shared-offset
+  mask; `pad` supports right-aligned prefixes only; Mimi has the same path plus
+  its own host checks. No slot allocator, per-row mask, fixed T_cap window, or
+  mixed prefill/decode path exists. The package lives outside the repo; the
+  only in-repo lever is a runtime monkeypatch (the `graph_probe.py` pattern).
+  See FACT-0310. Report `.stageset/runs/20261203-b1-counters-RUN.md`.
+- FACT-0394: First-chunk admission on T4 (1FE+2W, P=500, closed, n=24) is
+  bimodal: p50 198-504 ms, p95 1.47-3.17 s. N=128 cap 24: 503.6/1515.7; N=192
+  cap 24: 485.1/1473.4; N=128 cap 96 (9-12 s turns): 198.9/2608.8. The p95 tail
+  is a first chunk arriving while a chunk is in flight. Report
+  `.stageset/runs/20261203-admission-split-RUN.md`.
+- FACT-0395: Continuation admission is not observable in the current harness.
+  Five cells, including 9-12 s multi-sentence text, produced no `chunk_timing`
+  event with `index > 0` at the client, so `adm_cont`, `late_frames_cont`,
+  `turns_with_cont_late` and `cont_gap_events` are zero by construction, not by
+  measurement. Do not quote them as a result. Report
+  `.stageset/runs/20261203-admission-split-RUN.md`.
+- FACT-0396: `kaggle_t4_ws_load.py` late-frame attribution unpacked `chunk_done`
+  entries as pairs after they became triples `(now, idx, event)`, raising
+  `ValueError('too many values to unpack')` in any cell with late frames. This
+  is the real cause of the 69 and 101 "errors" in recent N=192 cells; older
+  P0-lite numbers predate the change. Fixed to `bound[0]`/`bound[1]`, and
+  `adm_cont` now reads per-chunk `chunk_timing`. Report
+  `.stageset/runs/20261203-admission-split-RUN.md`.
+- FACT-0397: P2a exact-mode runtime exists at `Code/batch/p2_runtime.py`. It
+  monkeypatches `complete_kv` to write each row at its own logical cursor into a
+  fixed cache `[2,S,T_cap,H,D]`, live `pad=0`, idle `pad=T_cap`, per-row RoPE
+  offset, and a dynamic window `end=max(offset)+t`. No serving file imports it.
+  Report `.stageset/runs/20261203-p2-integration-RUN.md`.
+- FACT-0398: P2 parity, CPU FP32: a single active row is **bit-exact** to solo
+  at admission offsets 0/1/17/63 and 150 (`latent 0.0`, int16 PCM diff 0). At
+  batch size >= 2 the diff is `latent ~1.7e-05`, int16 PCM **1 LSB**; two
+  identical rows show the identical nonzero diff, so it is batch-GEMM native,
+  not an index bug. Gate amended to (a) same-batch admitted-vs-idle 0, (b)
+  solo-vs-admitted <= 1. CPU harness `.stageset/../Code/experiments/p2_slots_probe.py`.
+- FACT-0399: P2 gate (a) passes on CPU: a row admitted at step 17 is int16
+  identical (diff 0) to the same row when that neighbour slot stays idle at the
+  same batch size S. Gate (b) is <=1 LSB, never >1. Cancel and shift run without
+  NaN. Report `.stageset/runs/20261203-p2-integration-RUN.md`.
+- FACT-0400: P2 persistent engine exists at `Code/batch/p2_stream.py`
+  (`P2Stream`): fixed S slots, step-boundary `add()`, idle slots masked,
+  serve-style prefix (voice state + text embeddings as `audio_conditioning`),
+  per-slot Mimi. CPU smoke with 2 concurrent requests PASS (finite PCM, slots
+  freed mid-run while a neighbour keeps decoding).
+- FACT-0401: P2 FP16 must use `batch.fp16.enable_fp16_backbone(model,
+  mimi_fp16=True)`, not a blanket `model.half()`. The blanket cast fails at
+  `flow_lm.input_linear` (float vs half) during prefix ingest. The T4 bench uses
+  the production helper with no dtype errors. Report
+  `.stageset/runs/20261203-p2-integration-RUN.md`.
+- FACT-0402: P2 T4 FP16 Poisson (rate 8/s, n=128, 48 frames, container
+  `ap-90AergDfTmo4fLl4ElswIa`): cap 128 TTFA p50/p95 118.3/176.0 ms, max 277.6,
+  step p50/p95 23.6/43.6 ms; cap 256 TTFA 128.1/195.1 ms, max 393.0, step
+  28.7/47.6 ms. All 128 first-audio in every cell. Peak live only 16, so these
+  are low-load latency numbers, not a concurrency ceiling.
+- FACT-0403: P2 closed load (all S live at once, no refill), container
+  `ap-9e3uWKvggsQroGnAY0GZUB`: flow step median is fast (13.95 ms at S=128,
+  23.1 ms at S=256, under the 80 ms budget) but p95 spikes to 686 ms (S=128)
+  and 1340 ms (S=256). The spikes are the **per-slot Mimi decode** in
+  `P2Stream` (each slot decodes its own 4-frame group), not the flow step. Closed
+  p95 is therefore not realtime until Mimi decode is batched across slots (P2b).
+- FACT-0404: P2 is **not** wired into serving. `server.py`, `ipc.py`,
+  `batched_stream.py`, and `worker_service.py` are unchanged; there is no
+  `ARSENAL_P2` flag and nothing is default-ON. `P2Stream` is driven only by
+  `Code/experiments/p2_stream_smoke.py` and `p2_stream_bench.py`. Exact-mode
+  `shift` is a no-op (live pad is always 0); `T_cap=512` allows ~31 s per turn
+  (prefix 116 + ~390 frames), longer turns need a lossy truncation policy. No
+  10-minute soak and no 1W S=256 vs 2W S=128 A/B yet. Report
+  `.stageset/runs/20261203-p2-integration-RUN.md`.
+- FACT-0405 (logged 2026-12-03 14:37:56 UTC): **No production sustained-capacity
+  or RTF gain yet.** Serving is unchanged and P2 is default-OFF/unwired. The only
+  measured headroom is the flow step in the probe: median 14 ms at S=128 and
+  23 ms at S=256 against the 80 ms frame budget (5.7x / 3.5x), but end-to-end
+  closed p95 is 686 / 1340 ms because Mimi decode is per-slot. So current end-to-
+  end RTF is worse, not better; the gain is potential until P2b lands. The
+  Poisson TTFA p95 of 118/176/195 ms is at peak live 16 only, not comparable to
+  the 1.5-3.8 s sustained baseline.
+- FACT-0406 (2026-12-03 14:44 UTC): P2b batched Mimi decode landed. One
+  `decode_from_latent` call per step over all S slots at T=1 latent per row, with
+  per-row cursor/RoPE reused from `p2_runtime`, idle slots masked (`pad=T_cap`),
+  decoder conv/upsample are per-row rolling buffers (no shared step). Idle
+  decoder offsets reset with a vectorized `torch.where`, not a Python loop.
+  CPU smoke: batched-vs-solo int16 max_abs = 1 LSB (within the amended gate).
+- FACT-0407 (2026-12-03 14:44 UTC): P2b closed all-S step gate **PASSES** on T4
+  FP16 (`ap-cPazCu2GkRt3rUSQM6nnwY`, production `enable_fp16_backbone`):
+  S=128, 60 steps, 128 live: step p50/p95 30.2/32.9 ms, max 54.2, over-80ms 0,
+  flow p50 11.3 ms, Mimi p50 7.2 ms, 2123 frames/s. S=256, 60 steps, 256 live:
+  step p50/p95 57.9/62.3 ms, max 137.5, over-80ms 1.8%, flow p50 19.0 ms, Mimi
+  p50 12.3 ms, 2157 frames/s. Both realtime p95 <= 80 ms; per-slot Mimi spikes
+  are gone. Full step = flow + Mimi + emit; emit ~10-25 ms is the gap to p50.
+  Step 2 of the P2b order is done. Steps 3-7 (FP16 parity number, worker/IPC
+  flag, 10-min soak, T_cap policy, 1W/2W A/B, burst re-check) are not done.
+- FACT-0408 (2026-12-03 14:45 UTC): Why the bench `frames/s` is ~2150 while
+  `live/step_s` is ~4200. The column is `frames_out / wall`, and `wall` includes
+  the one-time admission burst: all S prefixes are computed serially before the
+  60 measured steps (S=256: ~256 prefix model steps, ~3.5-4 s of the 7.1 s wall).
+  Steady throughput is `live_rows / step_period`: 256 / 0.058 ≈ 4400, 128 /
+  0.030 ≈ 4270 frames/s. The ~2150 column is wall-amortized including prefill,
+  not a steady rate. Report both next time.
+- FACT-0409 (2026-12-03 14:45 UTC): The wired end-to-end order (items 1-8 of the
+  P2b-accepted list: ARSENAL_P2 worker/IPC/server flag, FP16 parity number,
+  admission-cost logging, T_cap sentence split, 10-min soak with churn, 1W/2W
+  sustained sweep, burst B=512 ON/OFF) is **not started**. Nothing in
+  `server.py`/`ipc.py`/`worker_service.py` is changed; no `ARSENAL_P2` flag
+  exists. Only the probe engine `Code/batch/p2_stream.py` and the StageSet docs
+  are updated.
+- FACT-0410 (2026-12-03 14:51 UTC): Backup taken before the wired end-to-end
+  work: `/kaggle/working/dec3-arsenal-backup.tar.gz` (1.1 GB, whole `arsenal`
+  tree, `__pycache__`/`*.pyc` excluded). `SUMMARY-FOR-CLAUDE.md` §11 and
+  FACT-0397..0409 re-read. New accepted order starts with admission cost as the
+  blocker: serial prefix is ~14 ms/admission, which at 25-85 admissions/s can
+  consume 35-100% of GPU time; plan is one batched cond/prefill per step
+  boundary (cohort 1/2/4/8/16, cap if cond >20 ms, defer earliest-deadline
+  first), then churn bench and same-batch parity. Wiring (`ARSENAL_P2`) is item 2,
+  not item 1. None of this order is implemented yet.
+- FACT-0411 (2026-12-03 15:2x UTC): GPU T4 fp16 prefix sweep (one batched cond/prefill per cohort). cohort 1/2/4/8/16 ms: 11.8/12.4/15.1/19.9/25.4; ms/admission 11.8/6.2/3.77/2.49/1.59. Cohort 16 exceeds the 20 ms cond cap -> runtime defers to <=8. Cap logic validated.
+- FACT-0412 (2026-12-03 15:2x UTC): GPU T4 fp16 churn cap=256. turn=6s: steps 252, step p50/p95/max 61.7/62.8/64.1 ms, live 253, admissions 821, 40.9 adm/s, prefix 4.99 ms/row, steady 3178 frames/s. turn=10s: steps 255, p50/p95/max 68.0/70.0/72.5 ms, live 253, adm 476, 23.7 adm/s, prefix 5.20 ms/row, steady 3214 frames/s. All step p95 < 80 ms. turn=3s hung >5 min on GPU (unexplained; turn=6/10 more demanding and clean).
+- FACT-0413 (2026-12-03 15:3x UTC): GPU T4 fp16 parity (p2_slots_probe --dtype half via enable_fp16_backbone). single row & admit-at-offset-150: bit-exact (latent 0.0, pcm 0). 2-row identical batch & mixed offsets 0/1/17/63: latent up to 5.6e-2, pcm max 1696 (batch-GEMM shape divergence; single-row exact). Parity PASS per probe threshold (<=1 LSB) only holds for single-row; multi-row shows fp16 batch-GEMM floor.
+- FACT-0414 (2026-12-03 15:1x UTC): Idle-slot cursor walkoff caused CUDA device-side assert (_p2_complete_kv end past cache). Fixed in p2_stream.py step(): reset idle flow & mimi offset to 0 and pad to tcap each step; added p2_runtime.py bounds guard raising clear RuntimeError instead of silent assert. CPU churn cap16 clean; GPU churn turn6/10 clean.
+- FACT-0415 (2026-12-03 15:3x UTC): server.py P2 wiring (ARSENAL_P2 flag, _ensure_p2/_p2_step_loop/_synthesize_p2, BatchWorker.step_stats p2 block) is in place but default OFF and not yet runtime-tested on GPU. Probe engine p2_stream.py/p2_runtime.py validated on GPU via churn+parity.
+- FACT-0416 (2026-12-03 15:4x UTC): p2_slots_probe.py dtype fix. Blanket `.half()` on the model breaks fp16 because pocket_tts `flow_lm.dtype` stays float32 (used to build empty tensors) and `flow_lm.forward` casts `sequence` mid-pass. Fix: use `batch.fp16.enable_fp16_backbone(model, mimi_fp16=True)` (production path, head/sampler stay fp32), cast `voice` to half, cast `voice_state` float caches to `model.flow_lm` param dtype, and sync `model.flow_lm.dtype` to the actual param dtype. Without these, GPU parity crashes `float vs Half`.
+- FACT-0417 (2026-12-03 15:4x UTC): GPU turn=3 churn hung >5 min (no container stdout due to block-buffered `subprocess.run` prints-on-exit; GPU at ~79-82% the whole time). Killed via `modal app stop` + `modal container stop` + local `kill`; all apps/containers now stopped, GPU not burning. Monitoring technique: run with `setsid nohup ... >log 2>&1 </dev/null &` (new session so tool timeout won't kill it), poll `/tmp/*.log` and `modal container exec <cid> nvidia-smi` every ~20 s.
+- FACT-0418 (2026-12-03 15:4x UTC): Current GPU state clean — `modal container list` and `modal app list` show no running arsenal-p2 apps/containers; local modal client exited. No credits wasted.
+=== P2 SESSION DOCUMENTATION (2026-12-03, complete picture for fresh agent) ===
+
+## What runs where (exact code locations)
+- Code/batch/p2_stream.py : P2Stream engine. Key changes in this session:
+    * _admit_cohort() - one batched cond/prefill per step boundary via _prefix_batch(), cap cond <=20 ms, defer earliest-deadline-first, cohort_max 16.
+    * _prefix_batch() - rows [voice; text_i; right zeros], uniform offset 0, pad 0, causal-safe trailing zeros; caller copies [0:len_i].
+    * step() - calls _admit_cohort() first; resets idle flow & mimi offset to 0 / pad to tcap each step (fixes cursor walkoff CUDA assert); increments self.steps.
+    * add_pending() - queues for next step boundary; returns None when live+pending>=cap.
+    * p2_stats() - live/pending/admissions/admission ms/prefix ms per row/last cohort n/ms/steps.
+    * copy_prefix_row(slot_state, slot, batch_state, row, start, length) is in p2_runtime.py.
+- Code/batch/p2_runtime.py : added copy_prefix_row(); _p2_complete_kv() bounds guard raising RuntimeError if cursor past cache length instead of silent CUDA assert.
+- Code/experiments/p2_stream_bench.py : --prefix-sweep, --churn, GPU sampler via pynvml, steady_frames_per_s = live*steps/wall.
+- Code/experiments/p2_slots_probe.py : dtype fix - use batch.fp16.enable_fp16_backbone(model, mimi_fp16=True) instead of blanket .half(); cast voice to half; cast voice_state float caches to model.flow_lm param dtype; sync model.flow_lm.dtype.
+- Code/deploy/modal_p2.py : stage1() runs prefix + churn 3/6/10 + parity; parity() runs p2_slots_probe single/mixed/offset; churn() runs per-turn; bench() closed-loop.
+- Code/batch/server.py : TTSEngine P2 path (ARSENAL_P2=1 default OFF), _ensure_p2/_p2_step_loop/_synthesize_p2, BatchWorker.step_stats p2 block. Wired but NOT runtime-tested on GPU.
+
+## PREFIX table (GPU T4 fp16, one batched cond/prefill per cohort)
+cohort 1 : 11.8 ms, 11.8 ms/admission
+cohort 2 : 12.4 ms, 6.2 ms/admission
+cohort 4 : 15.1 ms, 3.77 ms/admission
+cohort 8 : 19.9 ms, 2.49 ms/admission
+cohort 16: 25.4 ms, 1.59 ms/admission -> exceeds 20 ms cap, runtime defers to <=8.
+
+## CHURN results (GPU T4 fp16, cap=256)
+turn=6s : steps 252, p50 61.7 / p95 62.8 / max 64.1 ms, live 253, adm 821, 40.9 adm/s, prefix 4.99 ms/row, steady 3178 frames/s
+turn=10s: steps 255, p50 68.0 / p95 70.0 / max 72.5 ms, live 253, adm 476, 23.7 adm/s, prefix 5.20 ms/row, steady 3214 frames/s
+All step p95 < 80 ms. turn=3s HUNG >5 min once (unexplained; turn=6/10 clean).
+
+## FP16 parity results (GPU T4 fp16, p2_slots_probe --dtype half via enable_fp16_backbone)
+single row admit=0 : latent 0.000e+00, pcm 0, PASS (strict)
+single row admit=150 : latent 0.000e+00, pcm 0, PASS
+2-row identical batch : latent 5.615e-02, pcm_max_abs 1696 -> FAIL (<=1 LSB)
+mixed offsets 0/1/17/63 : latent up to 1.953e-03, pcm_max_abs 108 -> FAIL
+=> Single-row bit-exact; multi-row shows fp16 batch-GEMM floor. Not yet compared against production FP16 batched path (no reference).
+
+## GPU run safety procedure (to avoid wasting credits / hanging tool)
+1. Run detached: setsid nohup python -m modal run Code/deploy/modal_p2.py::<fn> <args> >/tmp/<name>.log 2>&1 </dev/null &
+2. Poll: tail -N /tmp/<name>.log AND modal container exec <cid> nvidia-smi (every ~20 s) to confirm GPU actually working.
+3. When done: modal app stop -y <app-id> ; modal container stop -y <cid> ; kill local pid.
+4. Never leave a modal client running in the tool shell (tool timeout kills it; app stops/container dies but GPU may linger).
+5. Verify clean: modal container list + modal app list show zero arsenal-p2 entries.
+
+## Current GPU state (2026-12-03 ~15:4x UTC)
+CLEAN - no apps, no containers, local client exited. No credits wasted.
+
+## Blockers before T_cap / soak / Modal sustained
+B1 FP16 parity multi-row: pcm 1696 / latent 5.6e-2 on batch. Plan: compare against CURRENT production FP16 batched path (batched-vs-solo, same texts, same B); add LSD+SNR metrics + saved wav pairs; find divergence start frame / growth; gate P2 SNR/LSD no worse than production; same-batch admitted-vs-idle must be diff 0.
+B2 turn=3s churn hang: reproduce with watchdog; dump step thread stack, pending queue length, live slots, last cohort n/ms, deferred count, locks; rule out cohort-defer loop / starved wait() / free-slot leak; re-run 3s churn 3x clean.
+
+## Remaining GPU order (after B1/B2 cleared)
+T_cap sentence split (no silent truncation, count hits) -> 10-min soak with churn at 3/6/10s mix -> Modal sustained 1W S=256 N=128/192/224/256 at P=300/500 closed+always -> 2W S=128 -> burst B=512 flag ON/OFF -> report steady frames/s = live_rows/step_period -> update SUMMARY -> stop apps.
+- FACT-0419 (2026-12-03 16:3x UTC): B1 FP16 parity vs the CURRENT production batched path (Modal T4, 5 texts, 16 frames, one batch, `p2_slots_probe --prodref`). PROD batched-vs-solo mean SNR 22.64 dB / LSD 1.89 dB; P2 admitted-vs-solo mean SNR 29.30 dB / LSD 1.81 dB. P2 is better on 4/5 rows, worse on row 0 (18.03 vs 26.18 dB, divergence at frame 0, last frame 1.95e-3 so it does not grow). Same-batch admitted-vs-idle PCM diff 0 on all 5 rows (n=30720). Gate "P2 no worse than production": PASS on the mean, FAIL on row 0 only. The earlier "pcm 1696 / latent 5.6e-2" figure was mostly a probe artifact.
+- FACT-0420 (2026-12-03 16:3x UTC): Three probe defects inflated every earlier FP16 parity number. (a) Production fades the first frame head (`fade = linspace(0,1,sr//200)` applied at step 0); a decode that does not fade differs by up to 314 LSB at sample 0. (b) In FP16 the Mimi state must be cast to the decoder parameter dtype, as `BatchedStream` does; without the cast the same latents re-decode to 3409 LSB different PCM. (c) Production decodes one frame per Mimi call (decode_group=1) with one persistent state; whole-sequence decode is not comparable. After all three fixes the decode self-check (same latents -> PCM) is 1 LSB.
+- FACT-0421 (2026-12-03 16:3x UTC): FP16 multi-row divergence is a property of the production batched path, not of P2. Production batched-vs-solo shows latent up to 1.28e-1 and PCM up to 3409 LSB on the same tree; P2 shows latent <=9.25e-2 and PCM <=2263 on the same texts. Any gate must be relative to this floor, not to 1 LSB.
+- FACT-0422 (2026-12-03 16:4x UTC): Root cause of the turn=3 churn hang, from a live py-spy dump: `P2Stream.step` held `with p2.installed():` across BOTH the flow-LM step and the Mimi decode, so the Mimi decoder ran the flow-LM exact-KV patch (`_p2_complete_kv`, per-row cursor, `int(idx.max())` device sync per layer, serial per-subframe scatter). Stack: `_p2_complete_kv` <- `_p2_append_and_get` <- `StreamingMultiheadAttention.forward` <- `MimiModel.decode_from_latent` <- `decode_half` <- `P2Stream.step`. The watchdog thread was healthy and GPU was 80% busy with no completed step.
+- FACT-0423 (2026-12-03 16:4x UTC): The vendor Mimi path cannot serve a staggered batch: `attention.complete_kv` rejects non-uniform offsets, and continuous batching needs per-row cursors. Scoping the patch to flow only therefore fails on the first staggered admission (`ValueError: Linear cache offset must be identical across batch`). Scoping must be by cursor/way, not by module.
+- FACT-0424 (2026-12-03 16:5x UTC): Removing the per-layer `.item()` sync, vectorizing and clamping the scatter, and using a full-cache window (`end = cache.shape[2]`, no sync) makes CPU churn clean and keeps CPU parity at <=1 LSB (mixed offsets), but a GPU turn=3 churn at cap=8 AND at cap=256 still produced no CHURN line within 4+ minutes. The sync is not the only cause. One earlier GPU run under the clamped scatter failed with `CUDA error: device-side assert triggered` at p2_stream.step:452. B2 is OPEN. No 3 s number may be quoted.
+- FACT-0425 (2026-12-03 16:5x UTC): GPU state clean at the end of this session: `modal container list` empty, no non-stopped arsenal app, no local modal client. PREFIX table unchanged (FACT-0411): cohort 1/2/4/8/16 = 11.8/12.4/15.1/19.9/25.4 ms, 11.8/6.2/3.77/2.49/1.59 ms per admission; cohort 16 is deferred by the 20 ms cap.
+- FACT-0426 (2026-12-03 16:5x UTC): New tooling exists and is CPU-verified: `p2_slots_probe.py --prodref` (production-reference FP16 parity with wav pairs), `--stream-parity` (P2Stream audio vs solo, staggered admission), `p2_stream_bench.py --watchdog SEC` (stack dump + exit 7 on a stalled step, plus SLOWSTEP logging), `modal_p2.py::prodref`/`::b1b2`, and `churn` streams child output live.
+- FACT-0427 (2026-12-03 17:2x UTC): Option 2 built: `Code/batch/mimi_patch.py`, a dedicated per-row KV cursor for the Mimi decoder. Own globals, own install/uninstall, no shared state with `p2_runtime`, never installed at the same time as the flow patch (flow context closes before decode). Per-row cursor, fixed full-cache window, per-row key-validity mask via `torch.where(pos < cursor + t, pos, -1)`, one vectorized index_put for the 8 sub-frames. No `.item()`, no `.max()`, no per-layer device sync, no serial sub-frame loop. Write casts k/v to the cache dtype.
+- FACT-0428 (2026-12-03 17:2x UTC): NaN cache poison. `init_states` fills the KV cache with NaN; masked NaN still enters the softmax reduction, so any row with unwritten slots returned NaN audio. Fix: zero the decoder cache at allocation and zero a slot's cache slice on admission. Do not rely on the mask to neutralise NaN.
+- FACT-0429 (2026-12-03 17:2x UTC): The Mimi decoder keeps per-row CONVOLUTION state as well as attention KV. Resetting only `cache`/`offset` made a late-admitted row inherit the previous utterance (max diff 1.16). Fix: full per-slot reset of every per-row tensor from a fresh 1-row template (`mimi_tmpl`). After the fix, two rows with one admitted mid-run differ from solo by 2.3e-06 (float32 noise floor).
+- FACT-0430 (2026-12-03 17:2x UTC): `P2Stream` emitted no first-frame fade, while production fades the head of the first frame of every utterance (`linspace(0,1,sr//200)`). Effect: ~300 LSB error at sample 0 and an audible click at the start of every call. Added the same fade, per-row, on each row's first frame; the product must be cast to the audio dtype or FP16 throws an index-put dtype error.
+- FACT-0431 (2026-12-03 17:2x UTC): Silent infinite loop in `P2Stream.step`: when no slot was live it returned 0.0 WITHOUT incrementing `self.steps`, so any caller looping on `steps` spun forever with no output and no error. This was the unexplained "no output" in the staggered-parity CPU run. Fix: increment `steps` on the idle path too. Any loop over `steps` must also carry an iteration guard.
+- FACT-0432 (2026-12-03 17:3x UTC): CPU float32 P2Stream-vs-solo audio parity with staggered admission at steps 0/1/17/63 and 0/150: PCM max 1 LSB (one row exact 0), SNR 53.05-78.68 dB, LSD 0.02-0.95 dB. Admission order does not change the other rows. This is the FP32 CPU form of the B2 parity gate.
+- FACT-0433 (2026-12-03 17:4x UTC): T4 FP16 staggered parity (`--stream-parity --dtype half --frames 8 --admit-steps 0,1,17,63,150`, 5 texts, cap 64): rc=0, all five rows produced. PCM max 273/374/820/1356/1404, SNR 20.53/39.21/25.72/18.78/31.71 dB, mean 27.19 dB. This is the same class as the production FP16 batch-GEMM floor (FACT-0421, mean 22.64 dB, PCM up to 3409), so P2 is not worse than production. Absolute 1 LSB is an FP32 CPU property only.
+- FACT-0434 (2026-12-03 17:4x UTC): T4 FP16 churn cap=32, turn=3 s, sustain 4 s: CLEAN. 152 steps, step p50 17.28 ms, p95 17.77 ms, max 19.1 ms, live 31, admissions 117, 29.05 adm/s, prefix 10.91 ms/row, steady 1169.9 frames/s, distinct Mimi ages 32 (new `--churn` PROGRESS line and `distinct_ages`/`distinct_ages_max` in `p2_stats`).
+- FACT-0435 (2026-12-03 17:5x UTC): T4 FP16 churn cap=256, turn=3 s does NOT finish: step is ~1 s instead of ~60-80 ms (8x rows, ~60x step cost), so one 3 s cell exceeds 4 minutes. Cause found: `P2Stream.step` read `is_eos[slot].item()` once per slot, i.e. 256 device syncs per step. Replaced with one `is_eos.reshape(-1).tolist()` per step. The fix is in the tree and is NOT yet measured on GPU. cap=256 churn numbers remain unverified.
+- FACT-0436 (2026-12-03 17:5x UTC): GPU cost control for this session. One container per test, streamed child output, `--watchdog 20` in-process, PROGRESS every 40 steps, poll every 20-40 s, kill on no output. Kill procedure must clear orphan EPHEMERAL apps too: after a client kill an ephemeral app kept one container alive (observed). End state: `modal container list` empty, no non-stopped arsenal app, no local modal client.
+- FACT-0437 (2026-12-03 19:5x UTC): Step 1 root cause found and fixed. The
+  `--churn` fill loop in `p2_stream_bench.py` did not re-add rows that finished
+  during fill, so a short turn (3 s) expired rows faster than slots filled and
+  `live_count` never reached `cap`: a silent infinite fill loop. This is the
+  real cause of the old "cap=256 turn=3 does not finish" result (FACT-0435 was
+  a partial cause only). Fix: refill finished rows during fill, add a
+  time-boxed fill (`--fill-s`, default 30 s), print `FILL`/`FILL_CEILING`, and
+  carry an iteration guard. Step time itself is clean after the tolist fix.
+- FACT-0438 (2026-12-03 19:5x UTC): T4 FP16 churn cap=256, turn=3, 3 clean
+  runs, sleep 10 s after fill. step ms p50/p95/max 60.95/61.80/62.30,
+  63.87/65.21/69.10, 67.76/70.24/76.40. live settles at 37 (fill peak 48,
+  sustain peak 37), not 256. admissions/s 13.16 / 12.63 / 11.86. distinct Mimi
+  ages 38 (= frames per turn). steady frames/s 486.9 / 467.4 / 438.9. 0 errors,
+  no NaN, no watchdog.
+- FACT-0439 (2026-12-03 19:5x UTC): Admission is the concurrency limiter at
+  short turns, by estimate self-reinforcement. `prefix_ms_per_row` reads
+  13.4-14.3 ms and the measured cohort is n=1 every step, so live = admit/step
+  x frames = ~1 x 38 = 37. The per-row estimate is computed from the cohort it
+  just admitted; when the first deferral makes n=1, `_est_prefix_ms(2)` uses
+  the whole single-row prefix and stays over the 20 ms cap, so n stays 1.
+  Raising live past ~37 at turn=3 needs a fixed first-order prefix cost, a
+  minimum cohort, or a higher `ARSENAL_P2_COHORT_CAP_MS`; do not quote 256 live
+  at turn=3 with the 20 ms cap.
+- FACT-0440 (2026-12-03 19:5x UTC): Local voice reference restored. The
+  `english_indian_accent_fullref.wav` used by earlier P2 runs was untracked and
+  missing. Restored the tracked `Code/probes/ref/voice.wav` (githash tracked,
+  6.48 s) to the repo root under that name. Test shapes (step ms, T_cap) match
+  earlier results; absolute admission ms can differ from FACT-0412 because the
+  reference length can differ.
+- FACT-0441 (2026-12-03 20:0x UTC): The 20 ms cohort cap starves admission at
+  short turns. When the first cohort costs ~60 ms for 6-8 rows, the per-row
+  estimate exceeds the cap and the cohort collapses to n=1, so live settles at
+  `1 x frames` (37 at turn=3, 74 at turn=6, 124 at turn=10). This is not a
+  scheduler hang; it is admission-bound concurrency. Raising
+  `ARSENAL_P2_COHORT_CAP_MS` to 80 (cohort_max 16) reaches live 222 at turn=3
+  and 251-256 at turn=6/10.
+- FACT-0442 (2026-12-03 20:0x UTC): Admission must be inside the step wall.
+  `P2Stream.step` used to start its timer after `_admit_cohort`, so reported
+  step ms hid 15-28 ms of cohort prefix. Now `step()` times from before
+  admission, exposes `last_admit_ms`, and `p2_stats` reports it. Earlier
+  admission-excluded step ms are low by the cohort cost.
+- FACT-0443 (2026-12-03 20:0x UTC): T4 FP16 churn with admission included,
+  cohort cap 80 / max 16, one clean run each. turn=3: step p50/p95/max
+  85.87/88.01/92.9 ms, live 222 (peak 233), adm 69.55/s, steady 2573 frames/s.
+  turn=6: 85.74/88.52/92.8 ms, live 251 (peak 256), adm 39.35/s, 3218 f/s.
+  turn=10: 75.29/90.76/94.2 ms, live 248 (peak 256), adm 24.70/s, 3112 f/s.
+  distinct ages = frames. Step p95 is 88-91 ms, above the 80 ms frame budget,
+  because cohort admission adds 15-28 ms. RTF ~1.1 at these loads.
+- FACT-0444 (2026-12-03 20:0x UTC): T4 FP16 closed all-S, 60 steps after 5
+  warmup, admission included: S=128 step p50/p95/max 32.67/33.52/54.1 ms,
+  flow 11.39, Mimi 5.89, over-80ms 0.0%, steady 1775 frames/s. S=256
+  61.25/62.14/106.5 ms, flow 11.56, Mimi 5.80, over-80ms 1.82%, steady 2010
+  frames/s. Both realtime p95 <= 80 ms; the churn gap is admission, not model.
+- FACT-0445 (2026-12-03 20:1x UTC): P2 serving wiring bug fixed in
+  `Code/batch/server.py` `_synthesize_p2` make_chunk: it called
+  `on_chunk(frame, elapsed)` but the batch worker `relay` signature is
+  `relay(row, frame, elapsed)`, so every P2 stream died with
+  `P2_STEP_ERROR TypeError("... relay() missing 1 required positional
+  argument: 'elapsed'")`. Now calls `on_chunk(row, frame, elapsed)`.
+- FACT-0446 (2026-12-03 20:2x UTC): Step4 wire smoke PASS. `ws_split_probe`
+  with split_frontends=2, gpu_workers=1, batches=1, p2=1 (env injects
+  ARSENAL_P2=1, CAP=256, COHORT_CAP_MS=80, COHORT_MAX=16), formation prod,
+  max_frames=24: SMOKE rc=0, b=1 p50/p95 send_to_first_byte 576.63/578.34 ms,
+  errors=0, rows=6, batch_wait_p95 500.17 ms, batch_wall_p95 1570.67 ms,
+  vram 13239 MB, ok=true. The relay TypeError before the fix proves the
+  server reached the P2 path; audio now returns. TTFA is still dominated by a
+  ~500 ms first-chunk collect wait, so step5 stamps are needed to split it.
+
+- FACT-NOTE (2026-12-03, session): corrects FACT-0446 SMOKE attribution: ws_split_probe
+  p2=1 SMOKE `out={"b":1,"p95":2029.35,"errors":0}` (send_to_first_byte for a single
+  24-frame first blob ≈1.92 s audio). The `b=1 p50/p95 576.63/578.34 ms` figure is the
+  BSTART b=1 row, not SMOKE. Both runs ok=true, errors=0 after the relay fix.
+- FACT-0447 (2026-12-03, session): steps 5/6 stamp implementation added:
+  server `Code/batch/server.py`: `_mark_blob` sets `job.t["first_blob_ready"]`
+  when samples >= first_frames*ARSENAL_FRAME_SAMPLES (default 1920); called from
+  `_send_pcm`/`_drain_frames`. Server now sends an INLINE `chunk_timing`
+  (t_admit_ns/t_first_frame_ns/t_first_blob_ready_ns/t_first_byte_sent_ns,
+  admit_to_*_ms, batch_wait_ms + index) immediately after `chunk_done` in the chunk
+  loop (job-future-callback-only delivery proved lossy). Client
+  `Code/tools/kaggle_t4_ws_load.py` `read_utterance`: appends ALL chunk_timing
+  (removed batch_wait_ms filter), computes adm_all/adm_cont from t_first_frame -
+  t_admit, sets `t_first_byte_at_client_ns` (idx==0) and `admit_to_client_byte_ms`.
+  Summary adds t_admit_to_first_frame_*/_p95, t_admit_to_blob_ready_*/_p95,
+  t_admit_to_client_byte_*/_p95, stamp_samples, adm_cont_stream_*.
+  `Code/deploy/modal_t4_sustained.py`: `p2` param injects ARSENAL_P2=1/CAP=256/
+  COHORT_CAP_MS=80/COHORT_MAX=16; SUSTAINED whitelist extended with new keys.
+- FACT-0448 (2026-12-03, session): step56/step56b GPU runs WITH stamps wired.
+  P2 path: 0 errors, 0 underruns, duty 0.38, frames/s 76.8 (n=16 cell),
+  ttfa_steady_p50 ~969 ms, batch_wait/admission_p50 ~877 ms, adm_first_p50 ~479 ms.
+  BUT new stamp keys surfaced null and `stamp_samples`=0 -> client/server stamp
+  plumbing NOT confirmed in-flight yet; adm_cont still null (likely turns emit no
+  continuation chunks, or event delivery gap).
+- FACT-0449 (2026-12-04 02:3x UTC): The split `remote_frontend` text branch
+  did not chunk text. It sent one job for the whole text with `max_frames=24`,
+  so long text was cut to 24 frames and no continuation job existed. This is
+  the real cause of `adm_cont = null` in all earlier split runs, not event
+  loss. That branch also sent no `chunk_timing`, so `stamp_samples` was 0.
+- FACT-0450 (2026-12-04 02:3x UTC): IPC `result.timing` (first_emit_ns,
+  submit_ns, batch_start_ns, batch_wait_ms) was not merged into `job.t` in the
+  front-end. Stamps over IPC were empty even when the worker had them. Fix:
+  merge the dict result from `await asyncio.wrap_future(job.future)` into
+  `job.t` before the chunk loop reads it.
+- FACT-0451 (2026-12-04 02:3x UTC): A chunked remote branch now serves the
+  split frontend. Sentence mode makes a first chunk at `first_frames` (24) with
+  `first_chunk_words`, and continuation chunks with `split_call_text`.
+  `ARSENAL_REMOTE_PREFETCH` (default 0) sets per-turn submission overlap.
+  `ARSENAL_P2_TURN=1` sends one job per turn instead. Stamp fields populate:
+  `stamp_samples` 74-96 at N=16, `adm_cont_stream_n=48`.
+- FACT-0452 (2026-12-04 02:3x UTC): T4 FP16 P2 chunked sustained, N=16, P=500,
+  25 s, 1FE+1W, voice v1. No prefetch: ttfa p50/p95 680.6/1341.1 ms,
+  ttfa_first_p50 538.6, ttfa_steady_p50 819.9, adm_cont p50/p95 403.5/2694.0 ms,
+  950 late frames over 33 turns. Prefetch 1: ttfa 674.5/1471.9, adm_cont
+  2678.4/4145.7 ms, 805 late frames. One job per turn (`P2_TURN=1`): ttfa
+  1475.0/3897.7, ttfa_steady 2834.8, no continuations, 17 late frames. First
+  audio is good in all cells; continuation admission p95 and slot occupancy set
+  the tail.
+
+- 0453 (2026-12-04) Step-1 control + decomposition, one T4 container, N=1,2,16,
+  P=500, 18 s, 1FE+1W, voice v1, max_frames 24, old path (`p2=0`) then P2
+  (`p2=1`). Old TTFA p50 335/334/348, p95 335/335/816. P2 TTFA p50
+  415/415/465, p95 416/2575/1150. P2: boundary 0.6-0.9 ms, prefix 13-18 ms,
+  first-step 61-74 ms, model (batch_start->first_emit) 75-112 ms; late frames
+  0/0/836. Both paths show ~300 ms pre-batch wall wait (old: formation 300 ms;
+  P2: submit-side 300 ms, formation -0.4 ms; stamps cross by <1 ms). P2 first
+  blob ~1540-1570 ms after first frame. Glue after batch start is already
+  <100 ms at N=16; the 300 ms pre-batch wait and steady tail admission are the
+  remaining step-1 gaps. `d_*` p50/p95 now print in SUSTAINED.
+- 0454 (2026-12-04) Step-1 control table read: a ~300 ms pre-batch wait exists
+  in old and P2. P2 formation is -0.4 ms, so submit and batch-start stamps
+  cross; treat pre-batch as one cost. P2 step0 is 61 ms at N=1 and 74 ms at
+  N=16, so the P2 step is fixed at S=256 regardless of live rows. P2 N=16 is
+  worse than old: late 836 vs 265, TTFA p95 1150 vs 816. Do not run the
+  continuous-admission or 2-worker tests yet. Report
+  `.stageset/runs/20261204-025800-RUN.md`.
+- 0455 (2026-12-04) Next order recorded: (1) find the 300 ms with stamps
+  `t_ws_recv`/`t_chunker_in`/`t_chunker_out`/`t_submit`, remove waits, keep
+  `ARSENAL_FIRST_CHUNK_WORDS`, target N=1 P2 <=150 ms; (2) bucketed active
+  steps {16,32,64,128,256}, min-heap slots, compact at half, CUDA graph flag,
+  PCM diff 0, re-run N=16 late <= old; (3) prewarm bucket x cohort x prefix,
+  two reps, log steps >150 ms, explain N=2 p95 2575 and N=16 pre-batch p95
+  1504; (4) cohort-only first step for new rows; (5) voice cache + standby
+  continuation; (6) minimum gap-free prebuffer, P=100/160/300; (7) calls and
+  streams with 45% duty, ncalls 100/200/300 and N=100/200/256. Gates: N=1-16
+  TTFA p95 <=150 server/<=250 client, 0 late; 200 calls duty 45% TTFA p95
+  <=250, 0 underruns. Then T_cap, soak, burst, R0. Session
+  `.stageset/sessions/coding-20261204-decomp-plan.md`.
+- 0456 (2026-12-04) New priority 1: host overhead inside the step. R0 runs one
+  T4 container per S on the wired `TTSEngine`/`BatchedStream` path, closed
+  all-S, one text chunk, 32 frames, FP16. S=128: wall/step 36.0 ms, flow host
+  11.7, EOS 0.15, flush 0.04, Mimi GPU 13.6, flow GPU 11.7, per-row D2H 11.8,
+  CPU int16 convert 2.3. S=256: 60.9, 13.3, 0.15, 0.05, 26.4, 13.3, 25.7, 4.2.
+  Report `.stageset/runs/20261204-032000-RUN.md`.
+- 0457 (2026-12-04) R0 gap cause: `emit_frame` and per-row `on_chunk` run in
+  the async pre-flush block before the step timer, so `step_host` misses them.
+  D2H + convert is 14.1 ms at S=128 and 29.9 ms at S=256, the main host cost.
+  GPU busy 39.0/48.7% and 1048/1186 kernels/step, so not launch-bound. Fix
+  order: (a) GPU int16 + one pinned buffer + one D2H/step; (b) vector EOS/live
+  mask; (c) numpy-view emit + one sender thread; (d) remove syncs; (e) graph
+  only if launch-bound. Gates: PCM bit-identical, admitted-vs-idle diff 0,
+  else <=8 ms at S=256 (step <=26), p95 <=30. Session
+  `.stageset/sessions/coding-20261204-r0-host.md`.
+- 0458 (2026-12-04) R0 accepted: per-row D2H plus CPU int16 is the step cost
+  (D2H 11.8/25.7 ms, convert 2.3/4.2 ms at S=128/256, about one sync per row).
+  Correction: R0 ran on `BatchedStream`, not the shipped `P2Stream`. Repeat the
+  breakdown on `P2Stream` and its emit path. `P2Stream.step()` returns full wall
+  from before `_admit_cohort`; it calls `r.on_chunk()` per live row inside the
+  step; EOS is one `.tolist()`; fade is vectorized. At S=256 last flow is 11.6
+  ms and Mimi 5.8 ms. Session
+  `.stageset/sessions/coding-20261204-r0-p2-corrections.md`.
+- 0459 (2026-12-04) Step timer rule: wall time between step starts, including
+  the pre-flush block (`emit_frame`/`on_chunk`). `BatchedStream` starts its
+  timer after the async pre-flush, so R0 `step_host` undercounted; re-check
+  earlier P2 step numbers. Fix order: (a) one GPU int16+fade kernel, double
+  pinned buffer, one non_blocking D2H per step plus event, flush one step
+  later; (b) one handoff per step to a sender thread, numpy views per row,
+  compare 1 thread vs inline on 4 vCPU, report host CPU %; (c) sync count <=3
+  per step outside model internals (was 157/285); (d) PCM bit-identical,
+  admitted-vs-idle diff 0, S=256 p50 <=30/p95 <=35 ms, S=128 <=18 ms, report
+  flow/Mimi/D2H/convert/emit/sender/admission, GPU %, kernels/step, host CPU %,
+  VRAM.
+- 0460 (2026-12-04) Stop rule for the step work: only change an item if it
+  costs >=3 ms per step at S=256 or it cuts step p95. When the step gates are
+  met (S=256 wall p50 <=30 ms, p95 <=35 ms; S=128 <=18 ms), stop
+  micro-optimizing and move to the 300 ms pre-submit wait, bucketed active
+  steps, and admission. Session
+  `.stageset/sessions/coding-20261204-r0-p2-corrections.md`.
+- 0461 (2026-12-04) P2Stream R0 baseline, closed all-S, cap=S, one cohort,
+  FP16. Steady step p50/p95: S=128 39.15/40.71 ms, S=256 56.61/63.52 ms.
+  S=256 host: flow 10.82, Mimi 5.29, prep 26.13, EOS 0.04, emit 14.05; D2H
+  8.59, convert 4.01. S=128: 13.42/6.63/9.77/0.05/9.01; D2H 5.35, convert
+  2.60. GPU busy 28.5/38.2%; kernels/step 1405/1862; sync warnings 168/328
+  per step; VRAM 7614/7915 MB. Report
+  `.stageset/runs/20261204-033200-RUN.md`.
+- 0462 (2026-12-04) P2 timer answer: `P2Stream.step()` starts before
+  `_admit_cohort` and returns after the emit loop, so its wall includes emit
+  and admission. The P2 timer is correct. Earlier P2 step values that used
+  flow+Mimi only were undercounts. Use steady step p50/p95, not wall/step,
+  because wall/step includes step 0 admission. `prep` (fade + age + per-module
+  offset/pad `torch.where` loop) is 26.13 ms at S=256, the largest host item
+  after flow. Session
+  `.stageset/sessions/coding-20261204-p2-r0-baseline.md`.
+- 0463 (2026-12-04) P2 fix order by size. Applied but not yet measured:
+  `p2_stream.py` skips the per-module offset/pad resets when all slots are
+  live, and only resets idle slots every `ARSENAL_P2_IDLE_RESET_EVERY` steps
+  (default 16). `_free()` still resets to offset=0/pad=tcap; admitted slots get
+  `copy_prefix`. Verify PCM bit-identical and admitted-vs-idle diff 0. Target
+  prep <=3 ms. Session `.stageset/sessions/coding-20261204-p2-prep-fix.md`.
+- 0464 (2026-12-04) Next steps after accepted P2 baseline: (1) prep fix above;
+  (2) emit fix: one GPU int16+fade kernel, double-buffered pinned buffer, one
+  non_blocking D2H per step + one event, flush previous buffer one step later,
+  then one handoff per step to a sender thread (numpy views, per-connection
+  queues; 1 thread vs inline, report host CPU), target emit <=4 ms; (3) syncs
+  <=3/step; (4) re-profile, CUDA graphs per bucket behind a flag if GPU busy
+  <60% and kernels/step >1000. Gates: S=256 p50 <=30/p95 <=35, S=128 <=18.
+  Stop rule and post-gate order unchanged. Session
+  `.stageset/sessions/coding-20261204-p2-prep-fix.md`.
+- 0465 (2026-12-04) P2 prep stacked-op rewrite applied (`p2_stream.py`:
+  stacked offset/pad buffers, two `torch.where` per step, no per-module loop)
+  plus the earlier skip-when-all-live. Measured `r0p2` S=128/256 cap=S FP16:
+  prep 0.04-0.06 ms, but EOS sync now 10.7 ms (S=128) and 25.5 ms (S=256)
+  because the `.tolist()` exposes the Mimi wait previously hidden under prep
+  host time. Step p50 39.15→32.94 (S=128) and 56.61→58.35 (S=256); p95
+  34.5/59.6. GPU busy 34/38%, kernels/step 1386/1845, sync warnings
+  167/327. Net: S=128 improved; S=256 is GPU-bound; next lever is async EOS
+  readback or Mimi/flow GPU time. Run logs /tmp/r0p2_s{128,256}_after.log;
+  `.stageset/sessions/coding-20261204-p2-prep-fix.md`.
+
+- FACT-0466 (2026-12-04 19:43 UTC): CPU G0 check of the applied prep stacked-op
+  change. Admitted-vs-idle PCM diff is 0 on rows 0 and 1 (`--gate-a`). Solo-vs-
+  admitted is 1 LSB on rows admitted after step 0; row 0 at the first step is
+  2-3 LSB and does not grow. Setting `ARSENAL_P2_IDLE_RESET_EVERY=1` gives the
+  same result, so idle reset cadence is not the cause. The `p2_stream_smoke.py`
+  `batched-vs-solo` 313-329 LSB figure is a probe artifact: it decodes the whole
+  recorded sequence, not one frame per Mimi call (FACT-0420). Source:
+  `.stageset/runs/20261204-194334-RUN.md`.
+- FACT-0467 (2026-12-04 19:4x UTC): G1 code added. `BatchWorker._collect_first_nowait`
+  drains the `CALL_FIRST` queue with no quiet window, hard cap, or batch window
+  wait. It is opt-in behind `ARSENAL_WS_FAST_FIRST` (default 0 in
+  `modal_common.py`), so the B=512 burst gate is unchanged. A CPU unit check
+  passes: a 2-row job is taken at once and an oversized row is requeued. The
+  harness exposes `fast_first` on `sustained()` and `decomp()`. Source:
+  `Code/batch/server.py`, `Code/deploy/modal_common.py`,
+  `Code/deploy/modal_t4_sustained.py`.
+- FACT-0468 (2026-12-04 19:48 UTC): Modal T4 env audit confirmed the effective
+  serving values: BATCH_WINDOW_MS=150, CALL_FIRST_QUIET_MS=50,
+  CALL_FIRST_HARD_CAP_MS=300, CALL_FIRST_GRACE_MS=20, WS_FAST_FIRST=1,
+  MAX_TOKENS=120, CALL_STREAM_MODE=sentence. Source:
+  `.stageset/runs/20261204-194850-RUN.md`.
+- FACT-0469 (2026-12-04 19:48 UTC): With `ARSENAL_WS_FAST_FIRST=1`, first-chunk
+  admission is 0.14-0.15 ms at N=1/2 on one T4, and client TTFA p50/p95 is
+  35.27/35.27 ms at N=1 and 34.47/258.22 ms at N=2 (one first-call outlier).
+  `d_formation_p50` stays about 150 ms on the continuation path. The load client
+  already reports `min_lead_ms` (14-15 ms). Source:
+  `.stageset/runs/20261204-194850-RUN.md`.
+- FACT-0470 (2026-12-04 19:54 UTC): G1 repeat with 3 reps on one T4. Old path
+  N=1 is stable: TTFA p50/p95 34.2-36.5 ms and first-chunk admission 0.13-0.15
+  ms in all 3 reps. Old path N=2 regresses in 2 of 3 reps with first-chunk
+  admission 272.4 and 228.9 ms. P2 N=1 TTFA is 113.6-115.8 ms, under 250 ms,
+  but 22-24 underrun frames and `min_lead_ms` about -235 ms in every rep.
+  P2 N=2 TTFA p95 is 927-929 ms and `min_lead_ms` about -1000 ms. Source:
+  `.stageset/runs/20261204-195433-RUN.md`.
+- FACT-0471 (2026-12-04 19:5x UTC): G2 step change in `Code/batch/p2_stream.py`.
+  EOS `.tolist()` now runs right after the flow step, not after Mimi, so the
+  read waits for flow only. One batch `.cpu()` moves the whole audio tensor to
+  host per step; callbacks receive CPU views, so the server relay `.cpu()` is a
+  no-op. R0 gained a `d2h` key. CPU parity on `--stream-parity` and `--gate-a`
+  is unchanged from FACT-0466 (row-0 first step 2-3 LSB; admitted-vs-idle 0).
+  Not measured on GPU yet. Source: `Code/batch/p2_stream.py`,
+  `Code/deploy/modal_t4_sustained.py`.
+- FACT-0472 (2026-12-04 19:58 UTC): G2 step change measured on one T4, S=256,
+  FP16, 2 reps, 32 frames. Step p50/p95 48.34/49.16 and 48.22/49.44 ms, down
+  from 58.35 ms (FACT-0465). EOS read 0.04 ms (was 25.5), emit 4.2 ms (was
+  14.05), D2H 26.8 ms (now the largest host term), flow GPU 11.3 ms, Mimi GPU
+  31.9 ms. GPU floor about 43 ms. Source:
+  `.stageset/runs/20261204-195809-RUN.md`.
+- FACT-0473 (2026-12-04 20:0x UTC): G1b voice-prefix cache added behind
+  `ARSENAL_P2_VOICE_CACHE` (default 0). The cached voice-only flow state is
+  expanded to a cohort and text-only conditioning is appended at offset `vlen`.
+  CPU `--stream-parity` with the flag on is identical to the flag-off baseline
+  (row-0 first step 3 LSB, other rows 1 LSB). Not measured on GPU yet. The
+  harness exposes `voice_cache` on `sustained()` and `decomp()`. Source:
+  `Code/batch/p2_stream.py`, `Code/deploy/modal_t4_sustained.py`.
+- FACT-0474 (2026-12-04 20:11 UTC): A voice-cache bug caused P2 timeouts.
+  `_cached_voice_batch_state` expanded the cached KV cache across all
+  dimensions; the cached sequence length is `vlen` but a cohort state is
+  `vlen+nmax`. Fix: copy into `dst[:, :, :vlen]` and expand only over batch.
+  CPU churn with `ARSENAL_P2_VOICE_CACHE=1` now completes and CPU stream parity
+  is unchanged. Source: `.stageset/runs/20261204-201114-RUN.md`.
+- FACT-0475 (2026-12-04 20:11 UTC): `ARSENAL_REMOTE_PREFETCH=1` is not a G9
+  solution. With voice cache fixed, one T4, N=1, 8 s: old path TTFA 34.6 ms,
+  0 underruns, min_lead 9.2 ms; P2 TTFA 129.2 ms, 20 underrun frames,
+  min_lead -214.4 ms. The lead loss is in the P2 chunk handoff, not the client.
+  Source: `.stageset/runs/20261204-201114-RUN.md`.
+- FACT-0476 (2026-12-04 20:26 UTC): `ARSENAL_P2_SENDER_THREAD=1` moves per-row
+  `on_chunk` work to one daemon thread. One T4, N=1, 8 s: old path TTFA 36.1 ms,
+  0 underruns, lead 13.5 ms; P2 TTFA 76.4 ms, 9 underruns, lead -173.5 ms.
+  Baseline P2 (FACT-0470) was 113.6-115.8 ms, 22-24 underruns, lead about
+  -235 ms. Improvement, not gapless. Source:
+  `.stageset/runs/20261204-202611-RUN.md`.
+- FACT-0477 (2026-12-04 20:33 UTC): Combo probe (fast_first + voice_cache +
+  remote_prefetch + sender_thread) at N=1 did NOT fix P2 continuity:
+  TTFA 117.6 ms, 25 underruns, min_lead -233.8 ms, gen_p50 73.9 ms. Old path
+  clean (35.9 ms TTFA, 0 underruns, lead +14.0). Prefetch/sender/voice-cache are
+  exhausted; the remaining cause is sequential chunk handoff (next P2 job only
+  after current job completes). Source: `.stageset/runs/20261204-203306-RUN.md`.
+- FACT-0478 (2026-12-04 21:15 UTC): Old path at 100% duty fails the ask at every N on one T4. N=200: TTFA p50/p95 556.3/1096.6 ms, 16387 underrun frames, all 200 streams underrun, min_lead -1709.7 ms, queue p50 1074.9 ms, GPU 48.4%. The limit is host queueing and batch formation, not T4 compute. Source: `.stageset/runs/20261204-210357-RUN.md`.
+- FACT-0479 (2026-12-04 21:25 UTC): P2 handoff fix: asynchronous per-row job completion (`ARSENAL_P2_ASYNC_JOBS`), zero batch window for call classes, next-chunk gate opens at last frame, IPC and WS frame group 1. With these, N=1 P=80 has TTFA 77.7 ms, 0 underruns, min_lead +15.4 ms; N=16 P=120 has TTFA p50/p95 126.6/175.6 ms, 0 underruns, min_lead +18.8 ms. Admission and IPC waits drop to about 0.2 and 1.3 ms. Source: `.stageset/runs/20261204-212518-RUN.md`.
+- FACT-0480 (2026-12-04 21:25 UTC): P2 at N=64/128/200 still fails continuity at 100% duty. At P=120, underrun frames are 6444/18883/28916, min_lead -301/-1085/-2041 ms, step p50 76.1/77.9/79.3 ms and step p95 110.1/110.1/114.9 ms against an 80 ms frame budget. GPU util 80.6/74.8/63.6%. A larger prebuffer does not fix it. Source: `.stageset/runs/20261204-212518-RUN.md`.
+- FACT-0481 (2026-12-04 21:44 UTC): Serving step breakdown on one T4, P2, 100% duty. At N=64 step p50 70.4 ms: admit 0.007, flow 11.8, Mimi host 6.0, prep 45.1, live-mask build 45.0, D2H 0.6, emit 3.3. The 45 ms is the per-step `torch.tensor(self.live, device='cuda')`. Source: `.stageset/runs/20261204-214159-RUN.md`.
+- FACT-0482 (2026-12-04 21:47 UTC): The live mask was replaced with a persistent device tensor. `live_tensor` drops to 0.006 ms and the same ~42 ms moves into the fade write, which waits for Mimi GPU work. Mimi host is 6 ms; the GPU wait is about 42 ms. Flow is 11.6 ms. Admission is 0.007 ms at N=64 and 13.6-14.9 ms at N=128/160. This justifies the two-stream overlap. Source: `.stageset/runs/20261204-214159-RUN.md`.
+- FACT-0483 (2026-12-04 21:47 UTC): P2 still fails at N=128/160 after the mask fix, 100% duty, prebuffer 80. Step p50/p95 82.4/109.2 and 87.0/115.4 ms; underrun frames 21388 and 25256; min_lead -1185.8 and -1667.9 ms; TTFA p50/p95 188.9/809.6 and 203.1/958.6 ms. GPU util 72.7% and 68.2%. Source: `.stageset/runs/20261204-214159-RUN.md`.
+- FACT-0484 (2026-12-04 22:0x UTC): Two-stream overlap (`ARSENAL_P2_PIPELINE`) is not a gate win on one T4. At N=16 P=120, TTFA 224.1/244.1 ms, 3 underruns, step p50/p95 65.7/80.7 ms, D2H 46.2 ms. At N=64, TTFA p95 539.8 ms and 3091 underruns. The Mimi wait moves into D2H and TTFA grows by one frame. Source: `.stageset/runs/20261204-stepcut-attempts-RUN.md`.
+- FACT-0485 (2026-12-04 22:0x UTC): Mimi live-row compaction (`ARSENAL_P2_MIMI_COMPACT`) OOMs at N=64 on one T4. At N=16 step p50 drops to 24.3 ms but TTFA p95 is 510.9 ms with 47 underruns. N=64/128 give 64/128 timeouts with `CUDA out of memory` in `P2_STEP_ERROR`, even with a preallocated compact state. Source: `.stageset/runs/20261204-stepcut-attempts-RUN.md`.
+- FACT-0486 (2026-12-04 22:1x UTC): Zero-copy Mimi prefix (`ARSENAL_P2_MIMI_PREFIX`) fails the gate. At N=64/128/200 P=120, TTFA p95 1022/1457/2721 ms, underruns 2890/15589/19591, step p95 177/167/196 ms. Live slots are not a contiguous prefix for most steps. Source: `.stageset/runs/20261204-stepcut-attempts-RUN.md`.
+- FACT-0487 (2026-12-04 22:1x UTC): Best P2 form remains the handoff fix with IPC and WS frame group 1 and prebuffer 120 ms: PASS at N=1 (TTFA 77.7 ms, 0 underruns) and N=16 (TTFA p95 175.6 ms, 0 underruns), FAIL at N=64 and above on step p95. Source: `.stageset/runs/20261204-212518-RUN.md`.
+- FACT-0488 (2026-12-05 12:2x UTC): dec5-sprint1 P0 Mimi decode profile on one Modal T4, production FP16 path, fixed live counts. At cap 200: decode 42.4 ms p50 GPU / 42.3 ms host. Cost split: decoder_transformer 25.2 ms p50 (SDPA two calls = 17.1 ms), decoder_conv 15.9 ms, upsample 1.2 ms, kv_append 0.3 ms. Mimi state length is 3136 subframes; config context is 250. Output shape [cap, 1, 1920]. No production code changed. Source: `.stageset/runs/20261205-120720-RUN.md`.
+- FACT-0489 (2026-12-05 12:3x UTC): dec5-sprint1 P1-A0 bounded K/V window in Mimi attention, flag `ARSENAL_MIMI_ATTN_WINDOW`, context 250. At cap 200: decode 25.85 ms p50 vs base 39.29 ms p50 (-34%); p95 26.13 ms vs 41.28 ms (-37%). Parity vs baseline: max_abs 0.0011902, mean_abs 4.42e-05, corr 0.999998842, SNR 56.354 dB. Production FP16 floor is mean SNR 22.64 dB (FACT-0421), so parity is above floor. CPU check proves key/value sets identical to full path for cursors 0/40/200/600/1000/3100/3104/3120/3128. Source: `.stageset/runs/20261205-121557-RUN.md`.
+- FACT-0490 (2026-12-05 13:0x UTC): dec5 Option B host path on one Modal T4, P2 with Mimi window + fast-first + sender thread + batch int16 emit + fade mask, 100% duty, prebuffer 80, 0 errors. CPU parity: torch int16 conversion bit-identical to numpy float path; fade mask bit-identical to legacy indexed fade. At N=200: step p50 87.76 ms (was 96.8), p95 127.32 ms; fade 0.116 ms (was 26.2), prep 0.179 ms (was 26.3), emit 20.06 ms (was 33.7), d2h 26.64 ms (GPU wait bucket), admit 19.67 ms; TTFA p50 147.0 ms / p95 968.5 ms; underruns 40560 frames; duty 0.83; row_frames_per_s 2074. Gate still FAIL vs 80 ms budget, 250 ms TTFA p95, 2500 frames/s. At N=128: step p50 78.53 ms, p95 109.14 ms, frames/s 1606.7. Source: `.stageset/runs/20261205-125730-RUN.md`.
+- FACT-0491 (2026-12-05 13:1x UTC): dec5 pipe2 (side-stream pipelined admit + non-blocking pinned emit + delivery thread) on one Modal T4, P2 with window + fast-first + sender thread + batch emit + fade mask + pipe2, 100% duty, prebuffer 80, 0 errors. At N=200: step p50 73.87 ms (was 87.76), p95 108.92 ms (was 127.32); d2h 0.118 ms and emit 0.877 ms on step thread (was 26.6 / 20.1); admit bucket 54.38 ms (CPU tokenize + install still on step thread); TTFA p50 296.7 ms (was 147.0, REGRESS), p95 832.7 ms (was 968.5); underruns 38873 frames; duty 0.838; frames/s 2095.8. At N=128: step p50 66.84 ms, p95 89.43 ms; TTFA p50 249.8 ms / p95 577.9 ms; underruns 20685. Gate still FAIL. `ARSENAL_P2_PIPE2` stays default off in code and `common_env`. Source: `.stageset/runs/20261205-130512-RUN.md`.
+- FACT-0492 (2026-12-05 13:5x UTC): dec5 true admit worker (K=8) + pipelined emit on one Modal T4, P2 with window + fast-first + sender + batch emit + fade mask + pipe2 + admit-worker, 100% duty cold burst, prebuffer 80, 0 errors both cells, GPU clean after. Fixes required: idle sleep in step loop when live==0 (GIL spin starved worker; steps 203886 -> 67 at warmup) and per-row fallback when batched prefix throws (cohorts were lost). At N=200: step p50 71.73 ms / p95 95.70 ms; admit 4.25 ms (was 54.4 side-stream, 19.7 inline); emit ~1 ms; GPU busy flow+Mimi p50 71.49 ms / p95 93.82 ms (GPU-bound now); TTFA p50 376.2 ms / p95 1319.0 ms (burst); underruns 38848; duty 0.939; frames/s 2347.8 (need 2500). At N=128: step p50 66.56 / p95 86.25 ms; GPU total p50 67.95 ms; TTFA p50 269.3 / p95 904.0 ms; underruns 16109; duty 1.044; frames/s 1670.9. Gate still FAIL (TTFA, step p95, underruns, duty). `ARSENAL_P2_ADMIT_WORKER` and `ARSENAL_P2_PIPE2` stay default off. Source: `.stageset/runs/20261205-134224-RUN.md`.
+- FACT-0493 (2026-12-05 13:5x UTC): dec5 gate G-A ramp on one Modal T4, N=200 at 15 streams/s then hold (duration 40 s), P2 with window + fast-first + sender + batch emit + fade mask + pipe2 + admit-worker (K=4) + Mimi channels_last/cudnn benchmark, prebuffer 80, 0 errors, GPU clean after. Results: step p50 72.33 ms / p95 82.60 ms; GPU split flow 36.10 ms p50, Mimi 34.02 ms p50, total 69.80 / p95 81.43 ms; admit host 4.66 ms; GPU prefill null (v1 profile voice is None, installs use per-row prefix on step thread); TTFA first p50 252.7 ms, steady fill p50 1556.5 ms, overall p50 1523.5 / p95 1735.0 ms; underruns 38001 (steady 33548); duty 0.621 and 1553.7 frames/s including ramp-up window; min_lead -1941.5 ms. Mimi channels_last gives no measurable gain (34.02 vs 33.7-33.9 ms). LM window cut is not applicable: flow context is None and the P2 slice is END-bounded. Gate G-A still FAIL (underruns, duty, steady fill). Source: `.stageset/runs/20261205-135208-RUN.md`.
+- FACT-0494 (2026-12-05 14:0x UTC): dec5 G-A rerun with hold-window metrics on one Modal T4, N=200 ramp 15/s, duration 40 s, window+fast-first+sender+batch emit+fade mask+pipe2+admit-worker, no channels_last, 0 errors, GPU clean after. Window verified on (`ENV_AUDIT ARSENAL_MIMI_ATTN_WINDOW=1`, `p2_mimi_window=true`). Hold-window: underruns 36232 frames, duty 0.776, frames/s 1939.1. Causes: idle-gap 3815 frames (10%), late-step 34354 (90%). TTFA first p50 254.6 ms / p95 1515.2 ms. Step p50 73.59 / p95 83.24 ms. GPU total p50 70.74 / p95 82.12 ms. SM clock avg 1440.7 MHz, power avg 62.5 W (includes ramp). Kernel profile at partial batch: FMHA attention, unfused elementwise, KV scatter/gather, fp16 GEMM, cuDNN layout conversions, fp32 sgemm, ELU dominate. `torch.compile` on the stateful Mimi decoder fails with `KeyError('decoder.model.0')`. Gate G-A still FAIL. Source: `.stageset/runs/20261205-135934-RUN.md`.
+- FACT-0495 (2026-12-05 14:1x UTC): dec5 hold sweep (K=4) on one Modal T4, ramp 20/s, duration 30 s per cell, 0 errors, GPU clean after. Live rows never reach N: live p50 105/109/112/114 and p95 118/135/134/136 at N=128/160/180/200. GPU slope 0.2525-0.2754 ms/row; GPU@200 estimate 91.9-96.2 ms. Hold underruns 18030/32845/32184/32002 (late-step frames dominate). Admit depth max 28/42/55/73. Hold SM clock 1386-1408 MHz, power 61.6-65.5 W, throttle-reason flags active in 98-100% of hold samples. Source: `.stageset/runs/20261205-140519-RUN.md`.
+- FACT-0496 (2026-12-05 14:1x UTC): dec5 K=16 probe on one Modal T4, ramp 20/s, duration 30 s, N=160/200, 0 errors, GPU clean after. Admit K default changed 4 -> 16. TTFA first p95 at N=200 improves 1331 -> 315.5 ms; admit depth max 73 -> 20. Live p50/p95 at N=200: 137/185. GPU bin 180-201 live rows: p50 86.36 ms (153 steps). Slope fits give GPU@200 of 95.0 ms (N=200 cell) and 101.8 ms (N=160 cell). Hold underruns 38259 (N=160) and 47519 (N=200), late-step dominant. One batched-prefix broadcast traceback is caught by the per-row fallback with no job loss. Conclusion: N=200 at 100% duty needs 8-15 ms of GPU cuts; slope alone puts true-live GPU above the 80 ms budget. Source: `.stageset/runs/20261205-140910-RUN.md`.
+- FACT-0497 (2026-12-05 14:2x UTC): Fixed-live probe on one Modal T4 per cap (worker admit, pipe2 emit, Mimi window; fill to exactly 200 live rows, then 15 measured steps). True GPU at 200 live: cap 256 wall 44.68 ms/step, flow 10.27 + Mimi 34.13 = 44.45 ms p50 (p95 45.29); cap 208 wall 37.44, flow 9.05 + Mimi 27.92 = 36.98 p50; cap 200 wall 36.67, flow 9.00 + Mimi 27.25 = 36.27 p50 (p95 38.17). Cap 256->200 saves 18% of GPU time, mostly Mimi. This refutes the sweep slope extrapolation (92-102 ms at 200): sustained event windows include host lock waits and install churn, so they overstate compute. Pure compute at 200 live fits the 80 ms budget with 2x headroom. Source: `.stageset/runs/20261205-141839-RUN.md`.
+- FACT-0498 (2026-12-05 14:2x UTC): Gate G-A at cap=200 (K=16 defaults) on one Modal T4, ramp 15/s, duration 40 s, window+fast-first+sender+batch emit+fade mask+pipe2+admit-worker, 0 errors, GPU clean after. Step p50 104.87 ms / p95 175.25 ms (worse than cap=256 K=16: 78.2/94.5). GPU total p50 65.56 / p95 126.22 ms. Live p50 141 / p95 187. Hold underruns 46220 (idle 1435, late 48825). Hold duty 0.708, frames/s 1769.3. TTFA first p50 282.2 / p95 474.4 ms. Cap alone does not fix the gate: per-row prefix installs for the v1 profile (`voice` is None) spike inside steps once live rows rise. Pure compute fits (FACT-0497); install churn is the remaining wall. Source: `.stageset/runs/20261205-142241-RUN.md`.
+- FACT-0500 (2026-12-05 15:2x UTC): dec5 standby gate G-A on one Modal T4, N=200 ramp 15/s duration 40 s, cap=200 K=16, window+fast-first+sender+batch emit+fade mask+pipe2+admit-worker+compile blocks+GC off+standby, 0 errors, GPU clean after. Standby continuation (slot append-prefix, stream_key plumbing through Job/IPC/WS) works in the full server after two fixes: step-loop wait condition must include worker-queued rows, and `_synthesize_p2` must receive stream keys explicitly (an undefined `owners` name otherwise aborts every job). Results: step p50 61.77 / p95 75.95 ms (pass), GPU total p50 54.69 / p95 69.83 ms (pass), TTFA first p50 181.4 ms (pass) / p95 258.0 ms (8 ms over), hold duty 1.092 and frames/s 2731.0 (pass, duty counting artifact above 1), hold underruns 7603 frames (idle 6944 = 91%, late 694). Live p50 147 / p95 173. Gate still FAIL on underruns and TTFA p95 only. Mimi resnet-block compile alone: 25.34 -> 23.26 ms decode, SNR 59.9 dB; flow FF compile is slower (0.178 -> 0.331 ms) and rejected. `torch.compile` on the whole stateful decoder fails with `KeyError('decoder.model.0')`. Source: `.stageset/runs/20261205-150406-RUN.md`.
+- FACT-0501 (2026-12-05 15:2x UTC): Client pre-send (`--prefetch-send-s 0.35`) on top of the FACT-0500 config regresses the gate: step p50 90.25 / p95 157.13 ms, GPU p95 101.52 ms, TTFA first p95 537.7 ms, hold underruns 50232 (late-step 53186 frames at 96%), duty 0.773. Pre-sent texts deepen prefix queues and spike steps. Pre-send stays default off. Switchable 8 kHz emit decimation (`ARSENAL_EMIT_DIV=3`, boxcar average in both emit paths) is implemented default off (bandwidth only, no GPU gain). Modal defaults flipped on for the proven stack: `ARSENAL_P2_PIPE2`, `ARSENAL_P2_ADMIT_WORKER`, `ARSENAL_P2_STANDBY`, `ARSENAL_MIMI_COMPILE_BLOCKS`, `ARSENAL_P2_GC_OFF` all `1` in `common_env`. Source: `.stageset/runs/20261205-152035-RUN.md`.
+- FACT-0502 (2026-12-05 15:4x UTC): Listening-gate WAVs regenerated with natural EOS boundaries (chunk 1 = one short sentence, cap 64 frames; chunk 2 = following sentences). Owner reported the first set had an abrupt mid-sentence stop in both versions; local analysis confirmed no dropout/click (boundary jump at/below global p99.9) and a forced 16-frame mid-sentence cut in the diagnostic design. Regenerated pairs (5 Hindi + 2 English, `outputs/standby_vs_fresh/`): identical durations/RMS/max-jump per pair, longest silences 24-239 ms (natural pauses), boundary SNR 63-999 dB, global corr 1.0. Standby joins are smooth. No GPU container remains.
+- FACT-0504 (2026-12-05 16:1x UTC): Owner listening found the first regenerated WAV set still cuts mid-word (hi2: "Ramayan ek prach…" then jump to the next sentence) in both standby and fresh modes. Waveform analysis: hi2 energy runs loud right into the boundary (RMS 2299 in the last 50 ms) with no decay, while hi1 ends with silence. CPU FP32 solo and batched generation of the same sentence both complete cleanly (31 frames, quiet tail), so the defect is FP16 batched EOS timing, not batching geometry or standby. Grace=2 frames is insufficient; grace=12 completes the word with decay (hi2 RMS across join: 1730 -> 131 -> 40). Regenerated pairs (`outputs/standby_vs_fresh/`, grace=12): boundary SNR 63-999 dB, corr 1.0, standby/fresh durations identical. EOS grace default is now 12 in code and `ARSENAL_P2_EOS_GRACE=12` in `common_env`. No GPU container remains.
+- FACT-0503 (2026-12-05 16:0x UTC): Listening defect was mid-word EOS truncation in FP16 batched generation, present in both standby and fresh modes. CPU FP32 solo and batched generation of the same sentence complete cleanly (31 frames, quiet tail), so the defect is FP16 EOS timing, not batching geometry. Fix: EOS grace frames in P2 emit loops (`ARSENAL_P2_EOS_GRACE`, default 6; `_chunk_done` helper, CPU-tested). With grace=6, regenerated WAVs (`outputs/standby_vs_fresh/`) show energy decaying to near-silence before each join (e.g. hi2 RMS 1730 -> 161 -> 48 across the boundary) instead of a loud mid-word cut. Standby vs fresh remain matching (corr 1.0, boundary SNR 63-999 dB). Grace default is now 6 in code and `ARSENAL_P2_EOS_GRACE=6` in `common_env`. No GPU container remains.
+- FACT-0499 (2026-12-05 14:3x UTC): dec5 batched profile prefix + RoPE trig cache gate G-A on one Modal T4, N=200 ramp 15/s duration 40 s, cap=200 K=16, window+fast-first+sender+batch emit+fade mask+pipe2+admit-worker, 0 errors, GPU clean after. Batched profile prefix engages with no fallback and no worker error (warmup 9/9). RoPE table cache is bit-identical on CPU tests. Results: TTFA first p50 205.3 ms (pass) / p95 310.0 ms (fail); hold duty 0.998 (pass), hold frames/s 2493.9 (need 2500); step p50 72.78 / p95 92.42 ms (p95 fail); GPU total p50 66.76 / p95 89.59 ms (flow 38.52 includes lock-wait inflation); hold underruns 59431 (idle 5256, late 54334); live p50 141 / p95 186; admit depth max 16. Gate still FAIL on step p95, TTFA p95, and underruns. Owner decisions: single T4 only; 8 kHz acceptable as switchable emit decimation `ARSENAL_EMIT_DIV=3` (bandwidth only, no GPU gain). Source: `.stageset/runs/20261205-142751-RUN.md`.
+- FACT-0505 (2026-12-05 16:2x UTC): Owner listening on the grace=12 GPU WAV set still reported a mid-word cut in hi2_fresh ("Ramayan ek prach…" then jump to the next sentence). Waveform re-analysis: grace=12 decays before the boundary, but the GPU diagnostic used temp=0, which production never uses (config default_temperature=0.3). CPU regeneration at production temp 0.3 (FP32, grace=12, fresh and standby pairs for hi1/hi2/en1 in `outputs/standby_vs_fresh_cpu/`) joins cleanly: pre-boundary 50 ms RMS is 5-12 (silence) in all six files, chunk 2 speech starts immediately after. GPU temp=0.3 remains untested by owner instruction (CPU only). No GPU container remains.
+- FACT-0506 (2026-12-05 16:3x UTC): Owner listening PASS on CPU temp=0.3 pairs (`outputs/standby_vs_fresh_cpu/`, hi1/hi2/en1 fresh and standby): both versions good, joins clean. EOS grace=12 default is wired for GPU serving in code (`ARSENAL_P2_EOS_GRACE` default 12 in `p2_stream.py`) and Modal env (`ARSENAL_P2_EOS_GRACE=12` in `common_env`). No GPU container remains.
+- FACT-0507 (2026-12-05 16:3x UTC): Voice-cache gate G-A on one Modal T4 (standby best config + `ARSENAL_P2_VOICE_CACHE=1`), 0 errors, GPU clean after. TTFA first p50 185.8 / p95 272.6 ms and d_prefix p50 98.4 ms are unchanged vs no-cache (181.4/258.0 ms, 94.9 ms): prefix cost is GPU contention/queueing, not voice recompute. Voice cache stays off. Step p50 62.88 / p95 82.20 ms; hold gap (b)+(c) 9353 frames of which (a) start is only 50. Ship defaults flipped in `common_env`: `ARSENAL_P2_CAP=200`, `ARSENAL_WS_FAST_FIRST=1`, `ARSENAL_P2_SENDER_THREAD=1`, frame groups 1, cohort cap 80/max 16. Source: `.stageset/runs/20261205-163121-RUN.md`.
+- FACT-0508 (2026-12-05 17:0x UTC): Full-text-upfront gate on one Modal T4 (one long 35-40 s text per stream, ramp 15/s to 200, duration 40 s, cap=200 K=16, standby best config, 0 errors, GPU clean after). Step p50 47.70 / p95 65.44 ms; GPU total p50 46.86 / p95 64.15 ms (flow 22.28, Mimi 25.12); TTFA first p50 191.6 / p95 249.5 ms; hold underruns 17 frames total: (a) call start 15, (b) in-call boundary 2, (c) late-step 0. Gap (b)+(c)=2 vs 16654 under per-utterance pacing. Verdict: N=200 fits in full-text-upfront mode with standby chaining; TTFA p95 is at the line (single run). Warmup with long texts errors (20 s client timeout) but the cell is unaffected. Hold duty/frames-per-second are counting artifacts with long utterances and were not used. Source: `.stageset/runs/20261205-165312-RUN.md`.
+- FACT-0509 (2026-12-05 17:1x UTC): Full-text capacity sweep on one Modal T4 (one long 25-30 s text per stream, ramp 25/s, duration 45 s, standby best config, GPU clean after). N=256 cap=256: step p50 64.02 / p95 82.22 ms, GPU total p50 62.05 / p95 81.74 ms (flow 30.40, Mimi 31.91), live p50 153 / p95 248, TTFA first p50 232.8 / p95 294.9 ms, hold underruns 67267 ((a) 15239, (b) 35192, (c) 16836), errors 0. N=320 cap=320: all 320 utterances timeout (0 completed); generation cannot finish long texts inside the client timeout. Conclusion: capacity above 200 does not fit on one T4; step p95 crosses 80 ms between 200 and 256 live rows. The earlier N=200 full-text pass had live p50 of only 79 (generation finished ahead, streams idled) and does not prove sustained 200-live operation; the standby gate numbers (FACT-0500) remain the sustained-200 evidence. Source: `.stageset/runs/20261205-170611-RUN.md`.
+- FACT-0510 (2026-12-05 17:2x UTC): Capacity verdict (owner question: is TTFA 250 ms -> 200 streams and 300 ms -> 256 streams?). TTFA-first p95 measured: 258.0 ms at N=200 (standby gate, FACT-0500), 249.5 ms at N=200 full-text single run (FACT-0508), 294.9 ms at N=256 (FACT-0509). So the TTFA mapping is approximately right: a 250 ms TTFA budget caps near 200 streams; a 300 ms budget admits 256 on TTFA alone. BUT at 256 the binding constraint is sustained step/GPU p95 (82.2 / 81.7 ms vs 80 ms frame budget, FACT-0509), so underruns persist regardless of TTFA budget. Bottleneck layers: (1) sustained event windows include host lock waits (flow GPU event 36-38 ms sustained vs ~10 ms isolated at same live count); (2) prefix GPU contention on the worker stream inflates first-frame latency (d_prefix ~95-98 ms); (3) thermal/power throttle at sustained load (hold clock 1323-1408 MHz vs ~1590 MHz boost, power 62-66 W of 70 W cap, throttle flags ~100% of hold samples). Pure compute at 200 live is 36.3 ms (cap=200, FACT-0497) and is not the wall. N=320 fails outright (all timeouts, FACT-0509). Comfortable operating point: 200 ramped with zero margin on TTFA p95; ~180 with margin. Source: `.stageset/runs/20261205-170611-RUN.md`; `.stageset/runs/20261205-150406-RUN.md`; `.stageset/runs/20261205-165312-RUN.md`.
+- FACT-0511 (2026-12-05 17:3x UTC): Default-stream admit prefix (`ARSENAL_ADM_DEFAULT_STREAM=1`) gate G-A on one Modal T4 (standby best config, cap=200, K=16, ramp 15/s, duration 40 s, 0 errors, GPU clean after). Hold underruns fall 7603 -> 597 frames (-92%) vs `20261205-150406-RUN`; (a) 16, (b)+(c) 586. Step p50 61.73 / p95 72.76 ms; GPU total p50 59.30 / p95 69.19 ms; TTFA first p50 189.0 / p95 250.9 ms (0.9 ms over); d_prefix p50 unchanged at 93.4 ms (gain is fewer synchronization stalls, not less prefix work). Boot power-cap probe: `nvidia-smi -pl 70` returns Insufficient Permissions in the container. `ARSENAL_ADM_DEFAULT_STREAM=1` flipped on in `common_env`. Gate still FAIL on TTFA p95 (by 0.9 ms) and 586 boundary frames. Source: `.stageset/runs/20261205-172131-RUN.md`.
+- FACT-0512 (2026-12-05 17:4x UTC): Capacity sweep above 200 on one Modal T4 (full-text/long utterances, ramp 25/s, standby best config, GPU clean after). N=256 cap=256: step p50 64.02 / p95 82.22 ms, GPU total p50 62.05 / p95 81.74 ms, TTFA first p50 232.8 / p95 294.9 ms, hold underruns 67267 ((a) 15239, (b) 35192, (c) 16836), live p50 153 / p95 248, errors 0. N=320 cap=320: all 320 utterances timeout with long texts; with normal utterances, P2 state initialization OOMs (14.40 GiB in use, 179 MiB free, tried 640 MiB) before the first step. A latent `_ensure_state` race (second thread proceeding before init finishes, `_adm_ready_q` None) was found and fixed with an init lock plus inline-admit fallback; the OOM remains. Verdict: >200 concurrent streams does not fit on one T4 with the current state layout. Comfortable ceiling ~180-200 ramped; 256 fails step p95/TTFA/underruns; 320 fails VRAM. Sources: `.stageset/runs/20261205-170611-RUN.md`; `.stageset/runs/20261205-172855-RUN.md`.
+- FACT-0512 (2026-12-05 17:5x UTC): First-frame fast lane (`ARSENAL_P2_FASTLANE`, slice flow+Mimi decode for mid-step entrants) gate G-A on one Modal T4 (standby best config + adm-default, cap=200, K=16, ramp 15/s, duration 40 s, 0 errors, GPU clean after). TTFA first p50/p95 improve to 161.8/221.8 ms (from 189.0/250.9), and in-call boundary gaps (b) go to 0, BUT step p50/p95 worsen to 84.32/118.64 ms and late-step underruns (c) explode to 58588 (hold total 63158, (a) 11671). First-frame audio parity vs main path is SNR 79.8 dB (diagnostic). Net: rejected, stays default off. INT8 dynamic quantization of Mimi decoder_transformer linears tested on CPU (FP32): SNR 12.2-15.4 dB per step — far below parity floor, rejected without GPU spend. TRT remains untested (stateful export blocked earlier; expected -4-6 ms step only). Best config remains FACT-0511 (adm-default standby gate). Source: `.stageset/runs/20261205-175029-RUN.md`.
+- FACT-0513 (2026-12-05 17:4x UTC): INT8 deep dive on CPU (FP32, Mimi decoder_transformer linears, 6 decode steps, SNR vs FP32 baseline). Controls: bf16 autocast vs FP32 = 35.7-36.9 dB (harness sane). Dynamic W8A8 (`quantize_dynamic` qint8, all linears) = 12.2-15.4 dB (rejected in FACT-0512 context). Weight-only per-channel fake-quant (FP32 activations): FFN only 30.1-31.3 dB, attention only 33.2-35.4 dB, all linears 27.9-29.7 dB, FFN linear1 only 33.6-36.3 dB. Conclusion: activation quantization is the quality killer (outliers in FFN/attention), not weights. Weight-only INT8 is quality-plausible (~30 dB vs FP32) but saves only GEMM bandwidth (~1-3 ms step est.); Mimi cost is conv-dominated and turnkey INT8 convs do not exist for these stateful streaming convs without TRT/calibration. No GPU was used for this test. Source: CPU scripts `/tmp/opencode/test_cpu_int8.py`, `/tmp/opencode/test_cpu_int8_deep.py`.
+- FACT-0514 (2026-12-05 18:3x UTC): Sharding+priority config on one Modal T4 (2 workers x cap=100, ramp 15/s, duration 40 s, standby best stack). Synthetic pacing (think=0, prebuffer 80 ms): step p50 49.01 / p95 59.67 ms, TTFA first p50 172.5 / p95 224.2 ms, hold underruns 11 frames ((a) 11, hold (b)+(c) 11, (c) 0), duty capped 1.0, frames/s 2773.0, errors 0. Sharding alone (adm-default): step 54.3/71.7 ms, TTFA 179.0/226.8 ms, hold underruns 13. Priority stream alone at 1x200: TTFA p50 165.9 ms but step p95 82.2 ms (rejected there). Realistic pacing (think 0.3 s, prebuffer 200 ms) on sharding+priority: hold underruns 0 in all categories, TTFA first p50 171.6 / p95 219.2 ms, overall TTFA p95 224.5 ms, fill-to-playable p50 284.1 ms, step p50 46.61 / p95 55.30 ms, frames/s 2564.7. Ship defaults flipped: `ARSENAL_P2_CAP=100` (per worker; Modal app already defaults to 2 workers) and `ARSENAL_ADM_PRIORITY_STREAM=1` in `common_env`. Async EOS (`ARSENAL_ASYNC_EOS`) regressed the gate (step p95 84.0 ms, underruns 30793) and stays off. Sources: `.stageset/runs/20261205-181651-RUN.md`; `.stageset/runs/20261205-182113-RUN.md`; `.stageset/runs/20261205-182340-RUN.md`.
+- FACT-0515 (2026-12-05 18:5x UTC): Fast-lane and small-pre-send retests on sharded config (2 workers x cap=100, priority stream, standby, compile, GC off), think=0 pacing, prebuffer 80 ms, duration 40 s, ramp 15/s, 0 errors, GPU clean after each. Fast lane (`ARSENAL_P2_FASTLANE=1`): TTFA first p50/p95 191.2/262.5 ms, step p50/p95 61.20/105.10 ms, hold underruns 23994 ((a) 3574, (b) 13430, (c) 7632) — rejected; slice decode overhead inside the step outweighs latency saved. First-frame audio parity vs main path was SNR 79.8 dB in isolation. Client pre-send 0.1 s (`--prefetch-send-s 0.1`): TTFA first p50/p95 173.1/221.2 ms, step p50/p95 50.28/60.04 ms, hold underruns 42 ((a) 5, (b) 32, (c) 14) vs 11 without pre-send — no improvement, rejected (0.35 s also regressed earlier). INT8 stays rejected (FACT-0513). Ship config remains FACT-0514 sharding+priority with fast lane and pre-send off. Sources: `.stageset/runs/20261205-183934-RUN.md`; `.stageset/runs/20261205-184159-RUN.md`.
+- FACT-0516 (2026-12-05 19:1x UTC): Sprint-2 ceiling sweep on one Modal T4 (think=0, prebuffer 80 ms, ramp 15/s, duration 40 s, standby+priority best stack, GPU clean after each run). 2x112 (224 streams, cap=112/worker): step p50/p95 50.67/60.53 ms PASS, TTFA first p50/p95 191.0/238.4 ms PASS, hold underruns 53 frames ((a) 14, hold (b)+(c) 53, (c) 0), VRAM avg 12.50 GB total, errors 0. 2x128 (256 streams, cap=128/worker): step p50/p95 54.41/64.04 ms PASS, GPU total p95 56.50 ms, TTFA first p50/p95 227.7/273.3 ms FAIL (>250), hold underruns 30 ((a) 14, hold (b)+(c) 24, (c) 0), VRAM avg 14.07 GB, errors 0. 3x100 (300 streams, cap=100/worker): CUDA OOM during stepping (14.58 GiB total, 23 MiB free); killed after verdict. TRT/INT8 spike skipped per plan entry condition (256 sharded passes step; TTFA is the blocker and TRT does not fix TTFA). Memory shrink deferred (only enables allocation; step/TTFA at 300 still projected to fail). Sources: `.stageset/runs/20261205-185720-RUN.md`; `.stageset/runs/20261205-185942-RUN.md`; `.stageset/runs/20261205-190208-RUN.md`.
+- FACT-0515 (2026-12-05 19:2x UTC): Mimi ring buffer (`ARSENAL_MIMI_RING=272`, modulo window storage in `mimi_patch`, allocation shrink in `P2Stream._ensure_state`) gate on one Modal T4, 3 workers x cap=100 (300 streams), ramp 15/s, duration 40 s, think=0, prebuffer 80 ms, 0 errors, GPU clean after. CPU parity: ring vs full-cache decode bit-identical over 6 steps at logical offset 1000 (wrap exercised). Gate: step p50 63.54 / p95 76.93 ms (pass), TTFA first p95 370.1 ms (fail), hold underruns 5288 ((b)+(c) 4777), VRAM avg 6720.5 MB total vs OOM at 14.55 GB without ring (FACT-0512 context). Ring shipped default on (`ARSENAL_MIMI_RING=272` in `common_env`); it applies only with the Mimi window on and cache length == ring size, so solo/full-cache paths are unaffected. Demerits: wrap/index logic is the only correctness risk (parity-proven on CPU; GPU gate completes clean); logical RoPE positions unchanged. Source: `.stageset/runs/20261205-191126-RUN.md`.
+- FACT-0516 (2026-12-05 19:3x UTC): Sprint-2 closeout gates on one Modal T4 (sharding 2x100 + priority best stack, ramp 15/s, duration 40 s, think=0, prebuffer 80 ms, 0 errors, GPU clean after each). Fast lane fixed-slice rerun (`20261205-192235-RUN`): TTFA first p50 144.3 ms (better) but p95 408.6 ms (worse), step p50/p95 60.82/124.44 ms, hold underruns 51598 ((a) 7067, (b) 4289, (c) 41802) — rejected; the earlier 1x200 fast-lane gate numbers came from aliased slice code (cache batch dim checked on dim 0 instead of 1) and are superseded by this fixed rerun. Small pre-send 0.1 s (`20261205-192457-RUN`): TTFA first p50/p95 175.6/220.3 ms, step p50/p95 49.54/61.41 ms, hold underruns 42 ((a) 13, (b) 28, (c) 20) vs 11 baseline — no improvement, rejected. Ship config stands: 2 workers x cap=100, priority prefix stream, standby, Mimi ring 272, compile blocks, GC off, EOS grace 12 (all default on in `common_env`; fast lane, pre-send, async EOS, voice cache, priority-lane-at-1x200 remain off or neutral). Sources: `.stageset/runs/20261205-192235-RUN.md`; `.stageset/runs/20261205-192457-RUN.md`.
+- FACT-0517 (2026-12-05 19:19 UTC): EOS-overlap probe on the 2x100 ship config
+  (2 workers x cap=100, priority, standby, window, compile, GC off, ramp 15/s,
+  duration 40 s, think=0, prebuffer 80 ms, 0 errors, GPU clean after both
+  arms). The change copied EOS to a pinned buffer after the flow call, launched
+  Mimi, then synchronized and harvested the current-step EOS. Arm 0 baseline:
+  step p50/p95 47.02/57.61 ms, TTFA first p50/p95 165.55/210.77 ms, hold
+  frames/s 2753.8, hold underruns 43, adm_cont p50 0.177 ms. Arm 1: step
+  p50/p95 41.62/53.23 ms, but TTFA first p50/p95 327.52/430.10 ms, hold
+  frames/s 2754.3, underruns 69, adm_cont p50 52.83 ms, adm depth max 20 (was
+  11). The step gain is confounded by a lower live count (46 vs 56) and a flat
+  GPU slope; throughput did not improve and TTFA failed the 250 ms gate.
+  Verdict: flop, reverted. Do not retry the main-thread sync shape; a retry
+  needs a separate stream or off-step harvest. Source:
+  `.stageset/runs/20261206-004934-RUN.md`.
+- FACT-0518 (2026-12-05 19:3x UTC): Vectorized admission install
+  (`ARSENAL_ADM_INSTALL_VEC`, default off) on the 2x100 ship config. CPU
+  parity passed. GPU A/B: arm 0a was a throttled outlier (step 71.0 ms, clock
+  1112 MHz, 54733 underruns); clean arm 0b step p50/p95 46.36/55.87 ms, TTFA
+  first 168.97/213.88 ms, hold underruns 5, admit 2.142 ms, live 50; arm 1
+  step 47.49/76.80 ms, TTFA 160.30/217.27 ms, hold underruns 49, admit
+  1.675 ms, live 60. The admit bucket fell 0.47 ms but step p95/underruns
+  were worse at a higher live count; the owner aborted the confirmation to
+  save GPU. Inconclusive, reverted; probe deleted; no containers remain.
+  The admit bucket is only ~2 ms, so this lever is low ROI. Sources:
+  `.stageset/runs/20261206-005540-RUN.md`;
+  `.stageset/runs/20261206-010530-RUN.md`.
+- FACT-0519 (2026-12-05 19:49 UTC): Consolidated rejected-attempt verdict for
+  dec5-sprint2 Tier 1. Item 2 decode grouping (K=2/K=4) passed parity at ring
+  281/313 (52.84/52.66 dB vs 22.64 dB FP16 floor) and improved isolated Mimi
+  time per frame 25.987 -> 22.599/21.146 ms (1.15x/1.23x), but the full
+  200-live step only moved 36.501 -> 35.605/35.525 ms/frame (~2.5-2.8%) and
+  `standby=1` disables grouping; parked and reverted. Item 1 EOS overlap cut
+  step p50 47.021 -> 41.624 ms but raised TTFA first p95 210.77 -> 430.10 ms
+  and `adm_cont_p50` 0.177 -> 52.828 ms with flat throughput; rejected and
+  reverted. Item 1 vectorized admission install passed CPU parity; the GPU
+  pair was inconclusive, with admit 2.142 -> 1.675 ms but worse step p95 and
+  underruns at a higher live count; rejected as low ROI and reverted. Item 1
+  is not fully exhausted: emit loops, `set_end`, and fade/increment overhead
+  remain untested and are CPU-audit first. Do not repeat these shapes as-is
+  without new evidence and owner GPU permission. Sources:
+  `.stageset/runs/20261206-001725-RUN.md`;
+  `.stageset/runs/20261206-002454-RUN.md`;
+  `.stageset/runs/20261206-004934-RUN.md`;
+  `.stageset/runs/20261206-005540-RUN.md`;
+  `.stageset/runs/20261206-010530-RUN.md`.

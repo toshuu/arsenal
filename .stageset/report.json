@@ -1,6 +1,6 @@
 {
   "schema": "stageset-report/1",
-  "generated_at": "2026-11-30T21:55:01Z",
+  "generated_at": "2026-12-05T19:53:33Z",
   "project": {
     "name": "Arsenal",
     "repo": "toshuu/arsenal",
@@ -11,7 +11,7 @@
     "done": 27,
     "waiting": 3,
     "draft": 1,
-    "sessions": 217,
+    "sessions": 273,
     "runs": 31,
     "runs_active": 1,
     "results": 5
@@ -1821,6 +1821,16 @@
       "status": "DECIDED"
     },
     {
+      "path": "Ideas/IDEA-0017-dec5-sprint1-mimi-decoder.md",
+      "title": "IDEA-0017: dec5-sprint1 - Mimi decoder latency",
+      "status": "DECIDED"
+    },
+    {
+      "path": "Ideas/IDEA-0018-dec5-sprint2-capacity.md",
+      "title": "IDEA-0018: dec5-sprint2 - capacity beyond 200 on one T4",
+      "status": "DECIDED"
+    },
+    {
       "path": "Ideas/_index.md",
       "title": "Ideas index",
       "status": null
@@ -3143,9 +3153,350 @@
       "date": "2026-12-01T03:14:00+05:30",
       "type": "maintenance",
       "summary": "Write the plan for the 2026-12-01 morning session. FP8 conversion works; add a zero-size guard around the quantized linears, rerun B=512, compare stage_ms, gate audio, then B=768 worst. No code change"
+    },
+    {
+      "id": "20261201-210331-CODING",
+      "date": "2026-12-01T21:03:31+05:30",
+      "type": "coding",
+      "summary": "Add the FP8 zero-size guard to server.py, measure B=512 on one L4, and drop FP8 because it is about 30% slower than FP16."
+    },
+    {
+      "id": "20261201-213204-CODING",
+      "date": "2026-12-01T21:32:04+05:30",
+      "type": "coding",
+      "summary": "Add a separate T4 split probe, measure B=512/640/768, and close the T4 higher-B direction at B=512."
+    },
+    {
+      "id": "20261201-224736-PROBE",
+      "date": "2026-12-01T22:47:36+05:30",
+      "type": "probe",
+      "summary": "Measure the T4 cond/first gap at B=64 and test a cond CUDA graph. The gap estimate is 57.5 percent. Graph capture fails with cudaErrorStreamCaptureInvalidated."
+    },
+    {
+      "id": "20261201-225334-PROBE",
+      "date": "2026-12-01T22:53:34+05:30",
+      "type": "probe",
+      "summary": "Name the op that aborts the T4 cond CUDA graph. It is the host sync in complete_kv, attention.py:12, from cuStreamSynchronize."
+    },
+    {
+      "id": "20261201-231137-PROBE",
+      "date": "2026-12-01T23:11:37+05:30",
+      "type": "probe",
+      "summary": "A CPU-int complete_kv patch is exact but saves only 3.7 percent on cond at B=64, below the 5 percent gate. Stop the CUDA graph direction."
+    },
+    {
+      "id": "20261201-233105-PROBE",
+      "date": "2026-12-01T23:31:05+05:30",
+      "type": "probe",
+      "summary": "TensorRT is available on the T4. The flow decoder compiles at B=192, is 9.7 percent slower isolated, and gives 3.4 percent on the cond block. Below the gate."
+    },
+    {
+      "id": "20261202-184700-CODING",
+      "date": "2026-12-02T18:47:00+05:30",
+      "type": "coding",
+      "summary": "Fix the N=16 IPC stall (missing utterance_done), the ipc on_chunk race, run the 1/2/4-worker stream matrix, and cut the PCM group conversion."
+    },
+    {
+      "id": "20261202-191958-CODING",
+      "date": "2026-12-02T19:19:58+05:30",
+      "type": "coding",
+      "summary": "Port the split A/B plan to Kaggle T4, run 48 sweep cells, 3 layouts, and sustained load. A and B are equal at B=512; the 4 vCPU host is the limiter, not the GPU. Add chunk_timing capture to the load c"
+    },
+    {
+      "id": "20261202-221500-CODING",
+      "date": "2026-12-02T22:15:00+05:30",
+      "type": "coding",
+      "summary": "Measure first-byte cost on T4, add an env-gated first-chunk token cap, measure padding waste, add even and even-least routing, and write the cond/prep cache design. Modal T4 B=512 holds 290/292 ms, ma"
+    },
+    {
+      "id": "20261202-230500-CODING",
+      "date": "2026-12-02T23:05:00+05:30",
+      "type": "coding",
+      "summary": "Trace cond and first per row on T4. The voice prefix KV is already computed once per profile and cloned, so no broadcast gain exists; cond is text-bound at 1.6-2.6 ms per token, first is a per-row flo"
+    },
+    {
+      "id": "20261203-133215-MAINTENANCE",
+      "date": "2026-12-03T13:32:15+05:30",
+      "type": "maintenance",
+      "summary": "Document the 3 Dec T4 sustained-concurrency direction after fixing the remote-frontend utterance_done bug, converting the load client to persistent live-call connections, and hitting T4 capacity scarc"
+    },
+    {
+      "id": "20261203-145200-CODING",
+      "date": "2026-12-03T14:52:00+05:30",
+      "type": "coding",
+      "summary": "Run the T4 lane-split A/B in one container, find and fix the single-socket probe defect that starved worker 1, and show that lane cuts TTFA 3.3x but nearly triples frame loss per turn."
+    },
+    {
+      "id": "20261203-145622-MAINTENANCE",
+      "date": "2026-12-03T14:56:22+05:30",
+      "type": "maintenance",
+      "summary": "Consolidate the T4 sustained-concurrency evidence into one consultation file for Claude, add the two blocking findings (prebuffer/TTFA gate contradiction, load client missing P0 metrics), and record t"
+    },
+    {
+      "id": "20261203-153500-CODING",
+      "date": "2026-12-03T15:35:00+05:30",
+      "type": "coding",
+      "summary": "Run P0-lite on one T4 with the new buffer-fill playback model (6 cells, 3 reps): every sustained cell fails Tier A, admission p95 of 1.4-2.0 s equals one 24-frame chunk, post-start underruns appear on"
+    },
+    {
+      "id": "20261203-161000-CODING",
+      "date": "2026-12-03T16:10:00+05:30",
+      "type": "coding",
+      "summary": "Replace per-step CUDA-event timing with monotonic host counters exposed by a control op, add per-chunk admission split in the load client, and re-run the B=512 burst gate; the counters work at batch l"
+    },
+    {
+      "id": "20261203-172000-CODING",
+      "date": "2026-12-03T17:20:00+05:30",
+      "type": "coding",
+      "summary": "Re-run the historical B=512 burst gate on the current tree (it reproduces, n=3 medians 285.7/287.5/295.2 ms), fix the step counters (shared stat dict plus endpoint normalization) and get real step-ms "
+    },
+    {
+      "id": "20261203-200000-CODING",
+      "date": "2026-12-03T20:00:00+05:30",
+      "type": "coding",
+      "summary": "Wire P2 serving through ws_split_probe (p2 param + ARSENAL_P2 env inject), fix relay signature bug (_synthesize_p2 make_chunk now calls on_chunk(row, frame, elapsed)), add host admission stamps (t_adm"
+    },
+    {
+      "id": "20261204-023400-CODING",
+      "date": "2026-12-04T02:34:00+05:30",
+      "type": "coding",
+      "summary": "Fixed P2 stamp plumbing over IPC and in the split remote frontend, found that the split frontend never chunked text (cause of null adm_cont), added a chunked remote path with prefetch and one-job opti"
+    },
+    {
+      "id": "20261204-025800-CODING",
+      "date": "2026-12-04T02:58:00+05:30",
+      "type": "coding",
+      "summary": "Step-1 control plus decomposition in one T4 container (old vs P2, N=1/2/16, P=500). P2 glue after batch_start is under 100 ms, but a ~300 ms pre-batch wait exists in both paths; P2 step0 is 61-74 ms a"
+    },
+    {
+      "id": "20261204-032000-CODING",
+      "date": "2026-12-04T03:20:00+05:30",
+      "type": "coding",
+      "summary": "Re-ordered the work so host overhead inside the step is priority 1, added R0 instrumentation and a Modal r0 entrypoint, and measured S=128/256 on the wired TTSEngine path. Per-row D2H plus CPU int16 c"
+    },
+    {
+      "id": "20261204-032500-CODING",
+      "date": "2026-12-04T03:25:00+05:30",
+      "type": "coding",
+      "summary": "R0 is accepted (per-row D2H plus CPU int16 is the step cost), with two corrections. R0 ran on BatchedStream, but P2Stream is the shipped path, so the breakdown must repeat on P2Stream and its emit pat"
+    },
+    {
+      "id": "20261204-033200-CODING",
+      "date": "2026-12-04T03:32:00+05:30",
+      "type": "coding",
+      "summary": "Repeated the R0 breakdown on the shipped P2Stream, closed all-S at S=128/256. P2 step p50 is 39.2/56.6 ms, p95 40.7/63.5. At S=256 prep (offset/pad torch.where loop) is 26.1 ms, emit 14.1 ms, flow 10."
+    },
+    {
+      "id": "20261204-033800-CODING",
+      "date": "2026-12-04T03:38:00+05:30",
+      "type": "coding",
+      "summary": "Fix order after accepted P2 baseline, biggest first. Applied the prep fix (skip the per-module offset/pad resets when all slots are live; idle slots reset every 16 steps); not yet measured. Next is em"
+    },
+    {
+      "id": "20261205-120728-IDEATION",
+      "date": "2026-12-05T12:07:28+05:30",
+      "type": "ideation",
+      "summary": "dec5-sprint1. Improve only the Mimi decoder. Profile it, then test four inference levers in order."
+    },
+    {
+      "id": "20261205-125200-MAINTENANCE",
+      "date": "2026-12-05T12:52:00+05:30",
+      "type": "maintenance",
+      "summary": "dec5-sprint1 status: Mimi attention window implemented and measured; full 200-stream gate still fails; CUDA graph dropped."
+    },
+    {
+      "id": "20261205-125445-IDEATION",
+      "date": "2026-12-05T12:54:45+05:30",
+      "type": "ideation",
+      "summary": "dec5 Option B host path: batch int16 emit, fade mask, overlapped sender. Skip CUDA graph and TensorRT."
+    },
+    {
+      "id": "20261205-125955-CODING",
+      "date": "2026-12-05T12:59:55+05:30",
+      "type": "coding",
+      "summary": "Option B host path done: batch int16 emit and fade mask default on. N=200 step 87.8 ms; gate still fails. GPU clean."
+    },
+    {
+      "id": "20261205-130733-CODING",
+      "date": "2026-12-05T13:07:33+05:30",
+      "type": "coding",
+      "summary": "Pipe2 done: non-blocking emit works, step p50 73.9 ms at N=200, but TTFA p50 regresses to 297 ms. Flag stays off. GPU clean."
+    },
+    {
+      "id": "20261205-134501-CODING",
+      "date": "2026-12-05T13:45:01+05:30",
+      "type": "coding",
+      "summary": "True admit worker works in full server. Host solved (admit 4 ms). GPU busy 71.5 ms is now the wall. Gate still fails on burst TTFA and step p95."
+    },
+    {
+      "id": "20261205-135436-CODING",
+      "date": "2026-12-05T13:54:36+05:30",
+      "type": "coding",
+      "summary": "G-A ramp gate done. Step p95 82.6 ms, GPU flow 36 + Mimi 34 ms. Gate still fails on underruns and duty. GPU clean."
+    },
+    {
+      "id": "20261205-140154-CODING",
+      "date": "2026-12-05T14:01:54+05:30",
+      "type": "coding",
+      "summary": "G-A rerun with hold metrics: window on, causes 90% late-step, clock 1440 MHz. GPU 70.7 ms is the wall. Compile blocked. GPU clean."
+    },
+    {
+      "id": "20261205-141217-CODING",
+      "date": "2026-12-05T14:12:17+05:30",
+      "type": "coding",
+      "summary": "Slope measured: 0.27 ms/row, GPU@200 ~95 ms. K=16 fixes TTFA queue but GPU at true live still exceeds budget. Ceiling decision needed."
+    },
+    {
+      "id": "20261205-142259-CODING",
+      "date": "2026-12-05T14:22:59+05:30",
+      "type": "coding",
+      "summary": "Fixed-live probe refutes slope extrapolation: true GPU at 200 live is 36-44 ms. Cap=200 gate still fails on install spikes. Split and 8kHz decisions open."
+    },
+    {
+      "id": "20261205-143053-CODING",
+      "date": "2026-12-05T14:30:53+05:30",
+      "type": "coding",
+      "summary": "Batched profile prefix + RoPE cache in. Duty 0.998 and TTFA p50 pass; step p95 and underruns still fail. Standby lookahead is next."
+    },
+    {
+      "id": "20261205-152327-CODING",
+      "date": "2026-12-05T15:23:27+05:30",
+      "type": "coding",
+      "summary": "Standby gate is best config: step p95 76 ms, duty pass, TTFA p50 pass. Underruns at utterance starts and TTFA p95 remain. Pre-send regresses; defaults flipped on for proven stack."
+    },
+    {
+      "id": "20261205-153000-MAINTENANCE",
+      "date": "2026-12-05T15:30:00+05:30",
+      "type": "maintenance",
+      "summary": "dec5-sprint1 complete handoff: chronology, best config, gate numbers, remaining gaps, reproduce commands."
+    },
+    {
+      "id": "20261205-154000-MAINTENANCE",
+      "date": "2026-12-05T15:40:00+05:30",
+      "type": "maintenance",
+      "summary": "Listening WAVs regenerated with natural boundaries. Standby joins smooth (SNR 63-999 dB). Best config stands; strict gate still fails on underruns + TTFA p95."
+    },
+    {
+      "id": "20261205-160852-MAINTENANCE",
+      "date": "2026-12-05T16:08:52+05:30",
+      "type": "maintenance",
+      "summary": "EOS grace=6 fixes mid-word truncation at chunk joins. WAVs regenerated and verified locally. Goal status: close, strict gate still fails on underruns/TTFA p95."
+    },
+    {
+      "id": "20261205-162251-MAINTENANCE",
+      "date": "2026-12-05T16:22:51+05:30",
+      "type": "maintenance",
+      "summary": "CPU temp=0.3 listening pairs join cleanly (silence before boundary). GPU temp=0 diag artifact identified. Goal unchanged: strict gate still fails underruns/TTFA p95."
+    },
+    {
+      "id": "20261205-164154-MAINTENANCE",
+      "date": "2026-12-05T16:41:54+05:30",
+      "type": "maintenance",
+      "summary": "Final dec5-sprint1 handoff: full chronology, best config, gate verdicts, rejected levers, remaining gaps, reproduce commands."
+    },
+    {
+      "id": "20261205-172000-MAINTENANCE",
+      "date": "2026-12-05T17:20:00+05:30",
+      "type": "maintenance",
+      "summary": "Capacity verdict documented: TTFA 250 ms -> ~200 streams, 300 ms -> 256 on TTFA alone, but step p95 is the binding wall at 256. Bottleneck layers recorded."
+    },
+    {
+      "id": "20261205-181301-IDEATION",
+      "date": "2026-12-05T18:13:01+05:30",
+      "type": "ideation",
+      "summary": "dec5 next plan: async EOS, priority prefix stream A/B, process sharding probe, real-client pacing run. Each step gated by a mini gate run."
+    },
+    {
+      "id": "20261205-185528-IDEATION",
+      "date": "2026-12-05T18:55:28+05:30",
+      "type": "ideation",
+      "summary": "dec5-sprint2 plan: capacity sweep 2x112/2x128, conditional 3x100 and TRT/INT8 spike, memory shrink deferred. No distill, no cache, single T4."
+    },
+    {
+      "id": "20261205-193500-MAINTENANCE",
+      "date": "2026-12-05T19:35:00+05:30",
+      "type": "maintenance",
+      "summary": "Final dec5-sprint2 handoff: ceiling sweep verdicts, sharding ship config, rejected levers, remaining strict-gate residuals."
+    },
+    {
+      "id": "20261206-001726-CODING",
+      "date": "2026-12-06T00:17:26+05:30",
+      "type": "coding",
+      "summary": "Added P2 decode grouping behind ARSENAL_P2_DECODE_GROUP, proved CPU parity, and found the ring must be 288 for K=2 and 320 for K=4."
+    },
+    {
+      "id": "20261206-002454-CODING",
+      "date": "2026-12-06T00:24:54+05:30",
+      "type": "coding",
+      "summary": "GPU decode grouping: isolated Mimi drops 15% (K=2) and 23% (K=4) with 52.7 dB parity, but the full 200-live step drops only 2.5-2.8%. Recommend park."
+    },
+    {
+      "id": "20261206-004934-CODING",
+      "date": "2026-12-06T00:49:34+05:30",
+      "type": "coding",
+      "summary": "EOS-overlap A/B on the 2x100 ship config. Step p50 fell 11.5%, but admission starvation doubled TTFA and throughput did not change. Flop. Reverted."
+    },
+    {
+      "id": "20261206-010530-CODING",
+      "date": "2026-12-06T01:05:30+05:30",
+      "type": "coding",
+      "summary": "Admission install vectorization passed CPU parity but the GPU A/B was inconclusive; owner stopped the confirmation to save GPU. Reverted."
+    },
+    {
+      "id": "20261206-011928-MAINTENANCE",
+      "date": "2026-12-06T01:19:28+05:30",
+      "type": "maintenance",
+      "summary": "Consolidated the rejected Tier 1 Item 1 and Item 2 attempts, measured outcomes, failure causes, and reopen conditions so the same shapes are not repeated."
+    },
+    {
+      "id": "20261202-items-2-7-continuation",
+      "date": null,
+      "type": "coding",
+      "summary": "Finished items 2-7. Async countdown and Mimi host offsets give -7 to -20 percent step ms with parity 0.0. WS chunk prefetch is on. cuDNN bucket policy is in. Least-loaded routing is in, but the N=16 r"
+    },
+    {
+      "id": "20261202-items-2-7-final",
+      "date": null,
+      "type": "coding",
+      "summary": "20261202 items 2 7 final"
+    },
+    {
+      "id": "coding-20261204-p2-handoff",
+      "date": null,
+      "type": "coding",
+      "summary": "Fix the P2 chunk handoff and measure 100% duty. N=1 and N=16 pass with zero underruns; N=64 and above fail on step p95. GPU clean."
+    },
+    {
+      "id": "coding-20261204-start-200-stream-plan",
+      "date": null,
+      "type": "coding",
+      "summary": "Started the plan in solution-to-ask.md. Completed the CPU G0 gate, confirmed the P2 loop free-runs, added an opt-in no-wait first-chunk collector, and found that 100% duty needs no new client code. GP"
+    },
+    {
+      "id": "coding-dec4-sprint1",
+      "date": null,
+      "type": "coding",
+      "summary": "dec4-sprint1. Fix the P2 chunk handoff, measure 100% duty, and find the dominant step cost. N=1/16 pass; N=64+ fail on a 42 ms Mimi GPU wait. Step 2 (on-GPU two-stream overlap) is justified. GPU clean"
+    },
+    {
+      "id": "handoff-20261204-200-stream-plan",
+      "date": null,
+      "type": "maintenance",
+      "summary": "Handoff for the 200-stream/one-T4 work. Full chronology from 4 Dec 2026: accepted decisions, code changes, GPU measurements, failed probes, open blockers, and the next commands. GPU clean."
+    },
+    {
+      "id": "ideation-20261204-solution-200-streams",
+      "date": null,
+      "type": "ideation",
+      "summary": "Wrote solution-to-ask.md for 200 streams at 100% duty with TTFA < 250 ms on T4. Frozen the ask, computed the capacity and TTFA budgets, listed six gaps and fixes in order, and defined the single-T4 an"
     }
   ],
   "commits": [
+    {
+      "sha": "8c023cf",
+      "date": "2026-11-30T21:55:13+00:00",
+      "subject": "StageSet: refresh report.json after the L4 split work"
+    },
     {
       "sha": "aedc5be",
       "date": "2026-11-30T21:53:27+00:00",
@@ -3340,11 +3691,6 @@
       "sha": "e292bed",
       "date": "2026-11-19T15:21:00+00:00",
       "subject": "StageSet: record HTTP load optimization push"
-    },
-    {
-      "sha": "897ca11",
-      "date": "2026-11-19T15:21:00+00:00",
-      "subject": "Fix HTTP load latency with chunk scheduling and per-row voices"
     }
   ]
 }
