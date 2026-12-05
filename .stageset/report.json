@@ -1,6 +1,6 @@
 {
   "schema": "stageset-report/1",
-  "generated_at": "2026-12-05T19:53:33Z",
+  "generated_at": "2026-12-05T19:54:08Z",
   "project": {
     "name": "Arsenal",
     "repo": "toshuu/arsenal",
@@ -11,7 +11,7 @@
     "done": 27,
     "waiting": 3,
     "draft": 1,
-    "sessions": 273,
+    "sessions": 274,
     "runs": 31,
     "runs_active": 1,
     "results": 5
@@ -3449,49 +3449,60 @@
       "summary": "Consolidated the rejected Tier 1 Item 1 and Item 2 attempts, measured outcomes, failure causes, and reopen conditions so the same shapes are not repeated."
     },
     {
-      "id": "20261202-items-2-7-continuation",
-      "date": null,
+      "id": "20261206-012337-CODING",
+      "date": "2026-12-06T01:23:37+05:30",
       "type": "coding",
       "summary": "Finished items 2-7. Async countdown and Mimi host offsets give -7 to -20 percent step ms with parity 0.0. WS chunk prefetch is on. cuDNN bucket policy is in. Least-loaded routing is in, but the N=16 r"
     },
     {
-      "id": "20261202-items-2-7-final",
-      "date": null,
+      "id": "20261206-012337-CODING-02",
+      "date": "2026-12-06T01:23:37+05:30",
       "type": "coding",
-      "summary": "20261202 items 2 7 final"
+      "summary": ""
     },
     {
-      "id": "coding-20261204-p2-handoff",
-      "date": null,
+      "id": "20261206-012337-CODING-03",
+      "date": "2026-12-06T01:23:37+05:30",
       "type": "coding",
       "summary": "Fix the P2 chunk handoff and measure 100% duty. N=1 and N=16 pass with zero underruns; N=64 and above fail on step p95. GPU clean."
     },
     {
-      "id": "coding-20261204-start-200-stream-plan",
-      "date": null,
+      "id": "20261206-012337-CODING-04",
+      "date": "2026-12-06T01:23:37+05:30",
       "type": "coding",
       "summary": "Started the plan in solution-to-ask.md. Completed the CPU G0 gate, confirmed the P2 loop free-runs, added an opt-in no-wait first-chunk collector, and found that 100% duty needs no new client code. GP"
     },
     {
-      "id": "coding-dec4-sprint1",
-      "date": null,
+      "id": "20261206-012337-CODING-05",
+      "date": "2026-12-06T01:23:37+05:30",
       "type": "coding",
       "summary": "dec4-sprint1. Fix the P2 chunk handoff, measure 100% duty, and find the dominant step cost. N=1/16 pass; N=64+ fail on a 42 ms Mimi GPU wait. Step 2 (on-GPU two-stream overlap) is justified. GPU clean"
     },
     {
-      "id": "handoff-20261204-200-stream-plan",
-      "date": null,
+      "id": "20261206-012337-MAINTENANCE",
+      "date": "2026-12-06T01:23:37+05:30",
       "type": "maintenance",
       "summary": "Handoff for the 200-stream/one-T4 work. Full chronology from 4 Dec 2026: accepted decisions, code changes, GPU measurements, failed probes, open blockers, and the next commands. GPU clean."
     },
     {
-      "id": "ideation-20261204-solution-200-streams",
-      "date": null,
+      "id": "20261206-012337-IDEATION",
+      "date": "2026-12-06T01:23:37+05:30",
       "type": "ideation",
       "summary": "Wrote solution-to-ask.md for 200 streams at 100% duty with TTFA < 250 ms on T4. Frozen the ask, computed the capacity and TTFA budgets, listed six gaps and fixes in order, and defined the single-T4 an"
+    },
+    {
+      "id": "20261206-012356-PUSH",
+      "date": "2026-12-06T01:23:56+05:30",
+      "type": "push",
+      "summary": "Push Dec StageSet records and rejected Item 1/2 lessons to origin/main."
     }
   ],
   "commits": [
+    {
+      "sha": "2759b4b",
+      "date": "2026-12-05T19:53:37+00:00",
+      "subject": "StageSet: sync Dec records and rejected Item 1/2 lessons"
+    },
     {
       "sha": "8c023cf",
       "date": "2026-11-30T21:55:13+00:00",
@@ -3686,11 +3697,6 @@
       "sha": "9cc31ce",
       "date": "2026-11-19T15:24:13+00:00",
       "subject": "Point chunk join evidence to working folder"
-    },
-    {
-      "sha": "e292bed",
-      "date": "2026-11-19T15:21:00+00:00",
-      "subject": "StageSet: record HTTP load optimization push"
     }
   ]
 }

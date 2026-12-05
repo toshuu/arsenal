@@ -39,11 +39,11 @@ This file is generated. Do not edit it by hand.
 
 ## Last 5 sessions
 
-- PENDING-IDEATION-ideation-20261204-solution-200-streams · IDEATION · Wrote solution-to-ask.md for 200 streams at 100% duty with TTFA < 250 ms on T4. Frozen the ask, computed the capacity and TTFA budgets, listed six gaps and fixes in order, and defined the single-T4 and split-2xT4 gates. No GPU run. Modal token is missing in this environment.
-- PENDING-MAINTENANCE-handoff-20261204-200-stream-plan · MAINTENANCE · Handoff for the 200-stream/one-T4 work. Full chronology from 4 Dec 2026: accepted decisions, code changes, GPU measurements, failed probes, open blockers, and the next commands. GPU clean.
-- PENDING-CODING-coding-dec4-sprint1 · CODING · dec4-sprint1. Fix the P2 chunk handoff, measure 100% duty, and find the dominant step cost. N=1/16 pass; N=64+ fail on a 42 ms Mimi GPU wait. Step 2 (on-GPU two-stream overlap) is justified. GPU clean.
-- PENDING-CODING-coding-20261204-start-200-stream-plan · CODING · Started the plan in solution-to-ask.md. Completed the CPU G0 gate, confirmed the P2 loop free-runs, added an opt-in no-wait first-chunk collector, and found that 100% duty needs no new client code. GPU work remains blocked by a missing Modal token.
-- PENDING-CODING-coding-20261204-p2-handoff · CODING · Fix the P2 chunk handoff and measure 100% duty. N=1 and N=16 pass with zero underruns; N=64 and above fail on step p95. GPU clean.
+- 20261206-012356-PUSH · PUSH · Push Dec StageSet records and rejected Item 1/2 lessons to origin/main.
+- 20261206-012337-IDEATION · IDEATION · Wrote solution-to-ask.md for 200 streams at 100% duty with TTFA < 250 ms on T4. Frozen the ask, computed the capacity and TTFA budgets, listed six gaps and fixes in order, and defined the single-T4 and split-2xT4 gates. No GPU run. Modal token is missing in this environment.
+- 20261206-012337-MAINTENANCE · MAINTENANCE · Handoff for the 200-stream/one-T4 work. Full chronology from 4 Dec 2026: accepted decisions, code changes, GPU measurements, failed probes, open blockers, and the next commands. GPU clean.
+- 20261206-012337-CODING-05 · CODING · dec4-sprint1. Fix the P2 chunk handoff, measure 100% duty, and find the dominant step cost. N=1/16 pass; N=64+ fail on a 42 ms Mimi GPU wait. Step 2 (on-GPU two-stream overlap) is justified. GPU clean.
+- 20261206-012337-CODING-04 · CODING · Started the plan in solution-to-ask.md. Completed the CPU G0 gate, confirmed the P2 loop free-runs, added an opt-in no-wait first-chunk collector, and found that 100% duty needs no new client code. GPU work remains blocked by a missing Modal token.
 
 ## Verified environment facts
 
